@@ -28,12 +28,21 @@ PIPED_INSTANCES = [
     "https://pipedapi.adminforge.de",
     "https://api.piped.private.coffee",
     "https://pipedapi.reallyaweso.me",
+    "https://pipedapi.drgns.space",
+    "https://pipedapi.ducks.party",
+    "https://pipedapi.r4fo.com",
+    "https://pipedapi.nosebs.ru",
 ]
 INVIDIOUS_INSTANCES = [
     "https://inv.nadeko.net",
     "https://invidious.nerdvpn.de",
     "https://yewtu.be",
+    "https://invidious.f5.si",
+    "https://iv.ggtyler.dev",
+    "https://invidious.privacyredirect.com",
 ]
+
+# Danh sách cứng sẽ chết dần -> _discover() dò lại instance sống mỗi 1 giờ.
 
 # ---- hiệu năng: cache + ngân sách thời gian (giây)
 SEARCH_TTL = 3600          # cache kết quả tìm kiếm 1 giờ (trước 30 phút)
@@ -628,10 +637,39 @@ async def fetch_thumbs(tracks: list[dict], budget: float = THUMB_BUDGET) -> list
 
 
 # ---------------------------------------------------------------- download
+# YouTube hay chặn IP máy chủ bằng "Sign in to confirm you're not a bot".
+# - Có cookie (/cookie yt) thì yt-dlp qua được -> ưu tiên dùng cookie.
+# - Không cookie mà gặp câu đó thì dừng luôn, khỏi bắt người dùng chờ 2 phút.
+BOT_CHECK = (
+    "sign in to confirm",
+    "not a bot",
+    "confirm you",
+    "cookies for the authentication",
+    "use --cookies",
+)
+_LAST_BOTCHECK = False
+
+
+def _is_botcheck(text: str) -> bool:
+    low = (text or "").lower()
+    return any(x in low for x in BOT_CHECK)
+
+
+def _yt_cookie() -> str | None:
+    """Cookie YouTube admin đã nạp bằng /cookie yt (nếu có)."""
+    try:
+        from core import cookies as ck
+        return ck.get("yt")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _ytdlp_attempt(video_id: str, client: list[str], ext_pref: str = "m4a") -> tuple[bytes | None, dict]:
+    global _LAST_BOTCHECK
     url = f"https://www.youtube.com/watch?v={video_id}"
     out_dir = tempfile.mkdtemp(dir=str(TMP_DIR))
     out_tmpl = os.path.join(out_dir, "%(id)s.%(ext)s")
+    cookie = _yt_cookie()
     opts = {
         # dùng chuỗi dự phòng rộng: client nào cũng lấy được 1 luồng audio
         "format": "bestaudio[ext=m4a]/bestaudio/best",
@@ -646,6 +684,7 @@ def _ytdlp_attempt(video_id: str, client: list[str], ext_pref: str = "m4a") -> t
         "noprogress": True,
         "concurrent_fragment_downloads": 8,
         **({"extractor_args": {"youtube": {"player_client": client}}} if client else {}),
+        **({"cookiefile": cookie} if cookie else {}),
         "http_headers": {"User-Agent": UA_MOBILE},
     }
     try:
@@ -669,12 +708,15 @@ def _ytdlp_attempt(video_id: str, client: list[str], ext_pref: str = "m4a") -> t
             shutil.rmtree(out_dir, ignore_errors=True)
             return data, info
     except Exception as e:  # noqa: BLE001
-        log.warning("yt-dlp audio fail (%s): %s", client, str(e)[:160])
+        msg = str(e) or ""
+        if _is_botcheck(msg):
+            _LAST_BOTCHECK = True
+        log.warning("yt-dlp audio fail (%s): %s", client, msg[:160])
         shutil.rmtree(out_dir, ignore_errors=True)
         return None, {}
 
 
-async def _piped_audio(video_id: str) -> tuple[bytes | None, dict]:
+async def _piped_audio(video_id: str, hosts: list[str] | None = None) -> tuple[bytes | None, dict]:
     async def one(base: str) -> tuple[bytes | None, dict]:
         data = await http.fetch_json(f"{base}/streams/{video_id}", timeout=8, retries=0)
         if not data:
@@ -696,14 +738,14 @@ async def _piped_audio(video_id: str) -> tuple[bytes | None, dict]:
                 }
         return None, {}
 
-    results = await asyncio.gather(*(one(b) for b in PIPED_INSTANCES), return_exceptions=True)
+    results = await asyncio.gather(*(one(b) for b in (hosts or PIPED_INSTANCES)), return_exceptions=True)
     for r in results:
         if isinstance(r, tuple) and r[0]:
             return r
     return None, {}
 
 
-async def _invidious_audio(video_id: str) -> tuple[bytes | None, dict]:
+async def _invidious_audio(video_id: str, hosts: list[str] | None = None) -> tuple[bytes | None, dict]:
     async def one(base: str) -> tuple[bytes | None, dict]:
         data = await http.fetch_json(
             f"{base}/api/v1/videos/{video_id}?fields=title,author,lengthSeconds,adaptiveFormats",
@@ -730,11 +772,51 @@ async def _invidious_audio(video_id: str) -> tuple[bytes | None, dict]:
                 }
         return None, {}
 
-    results = await asyncio.gather(*(one(b) for b in INVIDIOUS_INSTANCES), return_exceptions=True)
+    results = await asyncio.gather(*(one(b) for b in (hosts or INVIDIOUS_INSTANCES)), return_exceptions=True)
     for r in results:
         if isinstance(r, tuple) and r[0]:
             return r
     return None, {}
+
+
+# ---------------------------------------------------------------- dò instance sống
+_DISCOVER: dict[str, tuple[float, list[str]]] = {}
+
+
+async def _discover(kind: str) -> list[str]:
+    """Lấy danh sách instance Piped / Invidious còn sống (cache 1 giờ).
+
+    Danh sách viết cứng trong code chết dần theo thời gian — đây là lý do
+    "/sing tự nhiên không tải được" dù trước đó vẫn chạy.
+    """
+    ts, cached = _DISCOVER.get(kind, (0.0, []))
+    if cached and time.time() - ts < 3600:
+        return cached
+    hosts: list[str] = []
+    try:
+        if kind == "piped":
+            data = await http.fetch_json("https://piped-instances.kavin.rocks/", timeout=6, retries=0)
+            if isinstance(data, list):
+                hosts = [str(row.get("api_url") or "").rstrip("/")
+                         for row in data if isinstance(row, dict)]
+        else:
+            data = await http.fetch_json(
+                "https://api.invidious.io/instances.json?sort_by=health", timeout=6, retries=0,
+            )
+            if isinstance(data, list):
+                for row in data:
+                    try:
+                        info = row[1]
+                        if info.get("api") and info.get("type") == "https":
+                            hosts.append(str(info.get("uri") or "").rstrip("/"))
+                    except Exception:  # noqa: BLE001
+                        continue
+    except Exception as e:  # noqa: BLE001
+        log.info("dò instance %s lỗi: %s", kind, str(e)[:80])
+    hosts = [h for h in dict.fromkeys(hosts) if h.startswith("http")]
+    if hosts:
+        _DISCOVER[kind] = (time.time(), hosts[:6])
+    return hosts[:6]
 
 
 def _to_mp3(data: bytes, ext: str) -> tuple[bytes, str]:
@@ -800,6 +882,9 @@ async def _download_audio_inner(video_id: str) -> tuple[io.BytesIO | None, dict]
     async def via_invidious():
         return await finish(*await _invidious_audio(video_id))
 
+    global _LAST_BOTCHECK
+    _LAST_BOTCHECK = False
+
     # Vòng 1: chỉ 2 tuyến (yt-dlp tự chọn client + piped) — ít tiến trình, đỡ tranh CPU,
     # thực tế nhanh hơn hẳn kiểu 5 tuyến cùng lúc.
     first = [asyncio.create_task(via_ytdlp([])), asyncio.create_task(via_piped())]
@@ -807,13 +892,39 @@ async def _download_audio_inner(video_id: str) -> tuple[io.BytesIO | None, dict]
     if got:
         return got
 
+    # YouTube chặn IP ("confirm you're not a bot") mà chưa nạp /cookie yt:
+    # các tuyến còn lại gần như chắc chắn cũng tèo -> trả luôn, đừng bắt chờ thêm.
+    if _LAST_BOTCHECK and not _yt_cookie():
+        log.warning("YouTube chặn IP (bot check) — chưa có /cookie yt")
+        return None, {}
+
     # Vòng 2: client cụ thể + invidious
-    second = [asyncio.create_task(via_ytdlp(["android", "ios"])),
+    second = [asyncio.create_task(via_ytdlp(["tv", "android_vr", "ios"])),
               asyncio.create_task(via_ytdlp(["web_safari", "mweb"])),
               asyncio.create_task(via_invidious())]
-    got = await _race(second, timeout=60)
+    got = await _race(second, timeout=45)
     if got:
         return got
+
+    # Vòng 3: instance sống dò tại thời điểm chạy (danh sách viết cứng hay chết)
+    piped_hosts = await _discover("piped")
+    inv_hosts = await _discover("invidious")
+
+    async def via_piped_dyn():
+        return await finish(*await _piped_audio(video_id, piped_hosts))
+
+    async def via_inv_dyn():
+        return await finish(*await _invidious_audio(video_id, inv_hosts))
+
+    third = []
+    if piped_hosts:
+        third.append(asyncio.create_task(via_piped_dyn()))
+    if inv_hosts:
+        third.append(asyncio.create_task(via_inv_dyn()))
+    if third:
+        got = await _race(third, timeout=40)
+        if got:
+            return got
     return None, {}
 
 
