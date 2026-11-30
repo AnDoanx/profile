@@ -155,6 +155,17 @@ async def _save_media(remote: str, kind: str, code: str, idx: int) -> MediaItem 
                      platform="instagram")
 
 
+def _ig_headers(extra: dict | None = None) -> dict[str, str]:
+    """Header tới Instagram, kèm cookie nếu đã nạp /cookie ig (bài riêng tư)."""
+    h = {"User-Agent": MOBILE_UA, "Accept-Language": "en-US,en;q=0.9"}
+    try:
+        h.update(ck.header("ig", ("instagram.com",)))
+    except Exception:  # noqa: BLE001
+        pass
+    h.update(extra or {})
+    return h
+
+
 async def _ig_embed(code: str, kind_slug: str) -> DlResult:
     urls = [
         f"https://www.instagram.com/{kind_slug}/{code}/embed/captioned/",
@@ -162,7 +173,7 @@ async def _ig_embed(code: str, kind_slug: str) -> DlResult:
     ]
     for u in urls:
         status, body, _ = await http.fetch(
-            u, headers={"User-Agent": MOBILE_UA, "Accept-Language": "en-US,en;q=0.9"},
+            u, headers=_ig_headers(),
             timeout=18, retries=1,
         )
         if not body:
@@ -192,7 +203,9 @@ async def _ig_mirror(code: str, kind_slug: str) -> DlResult:
     """Mirror đọc hộ (ddinstagram) — nhiều bài công khai đi được đường này."""
     for host in ("www.ddinstagram.com", "ddinstagram.com"):
         u = f"https://{host}/{kind_slug}/{code}/"
-        status, body, _ = await http.fetch(u, headers={"User-Agent": DESK_UA}, timeout=16, retries=1)
+        status, body, _ = await http.fetch(
+            u, headers=_ig_headers({"User-Agent": DESK_UA}), timeout=16, retries=1,
+        )
         if not body:
             continue
         text = body.decode("utf-8", errors="replace")
