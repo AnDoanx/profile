@@ -53,6 +53,7 @@ from core import utils
 from core import baotri, daily, qc
 from core import donate
 from core import social, console
+from core import selfmsg
 from core import translate as dich
 from core import buttons as B
 from core import sleep as night
@@ -729,7 +730,11 @@ REACT_DELETED = 0
 
 
 async def on_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Ai thả cảm xúc vào tin nào -> xoá tin đó (dọn chat nhanh, không cần bấm nút)."""
+    """Ai thả cảm xúc vào tin CỦA BOT -> xoá tin đó (dọn chat nhanh).
+
+    Lưu ý: Telegram không nói tin bị thả là của ai, nên bot so với danh sách
+    tin nó đã gửi (core/selfmsg). Tin của người dùng thì KHÔNG xoá nữa.
+    """
     global REACT_DELETED
     if not getattr(config, "REACT_DELETE", True):
         return
@@ -744,6 +749,9 @@ async def on_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if actor is not None and getattr(actor, "id", None) == context.bot.id:
         return
     if reaction.is_own(r.chat.id, r.message_id):
+        return
+    # CHỈ xoá tin do chính bot gửi — tin của thành viên để nguyên
+    if not selfmsg.is_bot(r.chat.id, r.message_id):
         return
     try:
         await context.bot.delete_message(r.chat.id, r.message_id)
@@ -1102,7 +1110,9 @@ async def panel_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<b>Get cookies.txt LOCALLY</b>\n"
             "2. Mở <b>facebook.com</b> (đang đăng nhập) → bấm extension → <i>Export</i> "
             "→ được <code>cookies.txt</code>\n"
-            "3. Gửi file đó vào đây kèm chú thích <code>/cookie fb</code>\n"
+            "3. Gửi file đó vào chat → <b>reply vào chính file đó</b> rồi gõ "
+            "<code>/cookie fb</code>\n"
+            "   <i>(dán chuỗi <code>c_user=…; xs=…</code> cũng được, bot tự nhận)</i>\n"
             "──────────────\n"
             "<i>Sau đó /fb gõ tên hay @username nào cũng ra ID + ảnh thật 100%.</i>",
             parse_mode=ParseMode.HTML,
@@ -1986,8 +1996,19 @@ async def cb_sing_download(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
     if not stream:
-        await say(q.message, 
-            "❌ Không lấy được audio bài này.\n• Video có thể bị chặn theo vùng.\n• Thử bài khác giúp bạn nhé.",
+        hint = ""
+        try:
+            if not music._yt_cookie():
+                hint = ("\n• YouTube đang chặn máy chủ bot (bắt đăng nhập). Nạp 1 lần: gửi file "
+                        "<code>cookies.txt</code> đã đăng nhập YouTube vào chat → reply vào file đó "
+                        "gõ <code>/cookie yt</code>, rồi bấm lại số bài.")
+        except Exception:  # noqa: BLE001
+            hint = ""
+        await say(q.message,
+            "❌ Không lấy được audio bài này.\n"
+            "• Video có thể bị chặn theo vùng hoặc đã bị xoá.\n"
+            "• Thử bài khác giúp bạn nhé." + hint,
+            parse_mode=ParseMode.HTML,
         )
         return
 
@@ -2094,6 +2115,77 @@ def media_caption(item: downloader.MediaItem, t0: float) -> str:
     return "\n".join(parts)
 
 
+async def _send_photos(update: Update, context: ContextTypes.DEFAULT_TYPE, photos, t0: float,
+                       reply_markup=None) -> None:
+    """Gửi bộ ảnh TikTok: album 10 tấm -> lỗi thì gửi lẻ -> lỗi nữa thì gửi file.
+
+    Trước đây album lỗi (webp / ảnh hỏng / Telegram từ chối) là im lặng mất ảnh,
+    người dùng chỉ thấy mỗi dòng chữ -> tưởng bot không tải được bài dạng ảnh.
+    """
+    chat = update.effective_chat.id
+    caption = media_caption(photos[0], t0)
+    if len(photos) == 1:                  # 1 ảnh -> gửi kèm caption luôn cho gọn
+        try:
+            with open(photos[0].path, "rb") as f:
+                sent = await _rich_send(
+                    update.effective_message.reply_photo, caption, "caption",
+                    photo=f, parse_mode=ParseMode.HTML, reply_markup=reply_markup,
+                    read_timeout=180, write_timeout=180,
+                )
+            if sent is not None:
+                return
+        except Exception as e:  # noqa: BLE001
+            log.warning("send 1 photo fail: %s", e)
+    ok_count = 0
+    for start in range(0, len(photos), 10):
+        chunk = photos[start:start + 10]
+        sent = False
+        if len(chunk) > 1:
+            handles = []
+            try:
+                media = []
+                for p in chunk:
+                    f = open(p.path, "rb")
+                    handles.append(f)
+                    media.append(InputMediaPhoto(media=f))
+                await context.bot.send_media_group(
+                    chat, media, read_timeout=180, write_timeout=180,
+                )
+                sent = True
+            except Exception as e:  # noqa: BLE001
+                log.warning("send album fail: %s", e)
+            finally:
+                for f in handles:
+                    try:
+                        f.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        if not sent:                       # album lỗi -> gửi từng tấm
+            for p in chunk:
+                try:
+                    with open(p.path, "rb") as f:
+                        await context.bot.send_photo(
+                            chat, f, read_timeout=180, write_timeout=180,
+                        )
+                    sent = True
+                except Exception as e:  # noqa: BLE001
+                    log.warning("send photo fail: %s", e)
+                    try:                   # ảnh lạ -> gửi dạng file, vẫn tải được
+                        with open(p.path, "rb") as f:
+                            await context.bot.send_document(
+                                chat, f, read_timeout=180, write_timeout=180,
+                            )
+                        sent = True
+                    except Exception:  # noqa: BLE001
+                        pass
+        if sent:
+            ok_count += len(chunk)
+    await say(update.effective_message, caption,
+              parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    if not ok_count:
+        await reply_html(update, "❌ Tải được ảnh nhưng Telegram không nhận tệp. Thử lại giúp mình nhé.")
+
+
 async def send_media(update: Update, context: ContextTypes.DEFAULT_TYPE, items, t0: float,
                      reply_markup=None):
     chat = update.effective_chat.id
@@ -2101,24 +2193,7 @@ async def send_media(update: Update, context: ContextTypes.DEFAULT_TYPE, items, 
         return
     photos = [i for i in items if i.kind == "photo"]
     if photos:
-        from telegram import InputMediaPhoto as IMP
-
-        chunk = photos[:10]
-        if len(chunk) > 1:
-            media = [IMP(media=open(p.path, "rb")) for p in chunk]
-            try:
-                await context.bot.send_media_group(chat, media)
-            except Exception as e:  # noqa: BLE001
-                log.warning("send album fail: %s", e)
-            await say(update.effective_message, 
-                media_caption(chunk[0], t0), parse_mode=ParseMode.HTML, reply_markup=reply_markup,
-            )
-        else:
-            with open(chunk[0].path, "rb") as f:
-                await _rich_send(
-                    update.effective_message.reply_photo, media_caption(chunk[0], t0), "caption",
-                    photo=f, parse_mode=ParseMode.HTML, reply_markup=reply_markup,
-                )
+        await _send_photos(update, context, photos, t0, reply_markup=reply_markup)
         return
 
     first = True
@@ -2400,55 +2475,99 @@ async def cmd_mp3(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_cookie(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """ /cookie — dán cookie trình duyệt cho Instagram / Facebook (bài riêng tư). """
+    """ /cookie — dán cookie cho Instagram / Facebook / YouTube (bài riêng tư). """
     from core import cookies as ck
 
     msg = update.effective_message
     args = list(context.args or [])
-    site = ck.norm(args[0]) if args and ck.norm(args[0]) in ck.SITES else "ig"
-    body = " ".join(args[1:]).strip() if len(args) > 1 else ""
+    site = ""
+    body = ""
+    if args:
+        first = ck.norm(args[0])
+        if first in ck.SITES:
+            site = first
+            body = " ".join(args[1:]).strip()
+        else:
+            body = " ".join(args).strip()          # /cookie <nội dung cookie>
 
+    # 1) reply vào tin chứa cookie (text hoặc FILE cookies.txt)
     if not body and msg.reply_to_message:
-        body = (msg.reply_to_message.text or msg.reply_to_message.caption or "").strip()
+        rep = msg.reply_to_message
+        body = (rep.text or rep.caption or "").strip()
+        if not body and rep.document:
+            try:
+                f = await rep.document.get_file()
+                body = bytes(await f.download_as_bytearray()).decode("utf-8", "replace")
+            except Exception as e:  # noqa: BLE001
+                log.info("đọc file cookie lỗi: %s", str(e)[:80])
+                body = ""
+    # 2) bản thân lệnh là 1 file (một số client gửi kèm caption)
     if not body and msg.document:
         try:
             f = await msg.document.get_file()
-            raw = await f.download_as_bytearray()
-            body = bytes(raw).decode("utf-8", "replace")
+            body = bytes(await f.download_as_bytearray()).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             body = ""
 
-    if body.lower() in ("clear", "xoa", "xoá", "reset", "-"):
-        ck.clear(site)
-        await reply_html(update, f"🗑 Đã xoá cookie {site}.")
+    if not site:
+        site = ck.detect(body) or ""
+
+    if body.strip().lower() in ("clear", "xoa", "xoá", "reset", "-", "del"):
+        if site:
+            ck.clear(site)
+            await reply_html(update, f"🗑 Đã xoá cookie {ck.LABELS.get(site, site)}.")
+        else:
+            for name in ck.SITES:
+                ck.clear(name)
+            await reply_html(update, "🗑 Đã xoá cookie Instagram · Facebook · YouTube.")
         return
+
     if not body:
         rows = []
         for name in ("ig", "fb", "yt"):
             n, days = ck.count(name), ck.age_days(name)
-            label = ck.LABELS.get(name, name)
-            rows.append(f"• <b>{label}</b>: {n} cookie" + (f" · {days:.0f} ngày" if n else ""))
+            rows.append(f"• <b>{ck.LABELS.get(name, name)}</b>: "
+                        + (f"{n} cookie · {days:.0f} ngày" if n else "chưa nạp"))
         await reply_html(
             update,
             "🍪 <b>COOKIE (bài riêng tư · video bị chặn)</b>\n" + "\n".join(rows) + "\n\n"
-            "<b>Cách lấy (1 lần, dùng được lâu):</b>\n"
-            "1. Chrome trên máy tính → cài extension <b>Get cookies.txt LOCALLY</b>\n"
-            "2. Mở instagram.com / facebook.com / youtube.com (đã đăng nhập) → bấm extension → "
-            "<i>Export</i> → được file <code>cookies.txt</code>\n"
-            "3. Gửi file đó vào đây kèm chú thích:\n"
-            "   <code>/cookie ig</code> · <code>/cookie fb</code> · <code>/cookie yt</code>\n\n"
-            "Hoặc dán trực tiếp nội dung (reply tin chứa cookie).\n"
+            "<b>Cách nạp (1 lần, dùng được lâu):</b>\n"
+            "1. Chrome máy tính → cài extension <b>Get cookies.txt LOCALLY</b>\n"
+            "2. Mở <b>instagram.com</b> / <b>facebook.com</b> / <b>youtube.com</b> (đang đăng nhập) "
+            "→ bấm extension → <i>Export</i> → được file <code>cookies.txt</code>\n"
+            "3. Gửi file đó vào chat → <b>reply vào file</b> rồi gõ "
+            "<code>/cookie ig</code> · <code>/cookie fb</code> · <code>/cookie yt</code>\n\n"
+            "<b>Không có file?</b> Vào DevTools (F12) → Network → chọn 1 request → "
+            "mục <i>Cookie</i> → copy cả chuỗi <code>name=value; name2=value2</code> → "
+            "dán vào chat rồi reply <code>/cookie fb</code>.\n"
+            "<i>Bot tự nhận diện site nếu bạn quên ghi tên.</i>\n\n"
             "Xoá: <code>/cookie ig clear</code>\n\n"
             "<i>Cookie chỉ lưu trên máy chủ của bot, không gửi đi đâu khác.</i>",
         )
         return
+
+    if not site:
+        await reply_html(
+            update,
+            "⚠️ Bot không nhận ra cookie này của trang nào.\n"
+            "Ghi rõ giúp mình: <code>/cookie ig</code> · <code>/cookie fb</code> · <code>/cookie yt</code>",
+        )
+        return
+
     n, err = ck.save(site, body)
-    try:
-        await msg.delete()
-    except Exception:  # noqa: BLE001
-        pass
+    if msg.document or (msg.reply_to_message and msg.reply_to_message.document):
+        pass                                   # file cookie thì để lại, khỏi xoá (người dùng còn cần)
+    else:
+        try:
+            await msg.delete()
+        except Exception:  # noqa: BLE001
+            pass
     if n:
-        await reply_html(update, f"✅ Đã lưu <b>{n}</b> cookie cho <b>{site}</b> (tin chứa cookie vừa xoá).")
+        await reply_html(
+            update,
+            f"✅ Đã lưu <b>{n}</b> cookie cho <b>{ck.LABELS.get(site, site)}</b>.\n"
+            "<i>Dùng được ngay, không cần restart. Tải lại link lúc nãy thử nhé.</i>",
+        )
     else:
         await reply_html(update, f"❌ Cookie không hợp lệ: {esc(err)}")
 
@@ -3805,7 +3924,8 @@ async def cmd_fb(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "2️⃣ Đã biết số ID thì dán thẳng:\n"
             "   <code>/fb 100012345678</code> · <code>/fb https://www.facebook.com/profile.php?id=100012345678</code>\n"
             "3️⃣ <b>@username</b> của nick không công khai thì cần cookie (1 lần là xong):\n"
-            "   <code>/cookie fb</code> → gửi file cookies.txt",
+            "   gửi file <code>cookies.txt</code> vào chat → <b>reply vào file</b> gõ "
+            "<code>/cookie fb</code>",
             parse_mode=ParseMode.HTML,
             reply_markup=B.kb([[
                 B.btn("Cách nạp cookie", copy="/cookie fb", style=B.GREEN, icon="🍪"),
@@ -3971,6 +4091,11 @@ async def cmd_cover(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ================================================================= setup
 async def post_init(app: Application):
+    # nhớ id tin bot gửi -> "thả cảm xúc = xoá" chỉ xoá tin của bot
+    try:
+        selfmsg.install()
+    except Exception as e:  # noqa: BLE001
+        log.warning("selfmsg.install lỗi: %s", e)
     base_cmds = [
         BotCommand("start", "Menu chính"),
         BotCommand("help", "Danh sách lệnh"),
