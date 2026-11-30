@@ -14,7 +14,9 @@ File lưu tại  DATA_DIR/cookies_<site>.txt
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -50,10 +52,116 @@ def _lines(text: str) -> list[str]:
     return [ln for ln in (text or "").replace("\r\n", "\n").split("\n") if ln.strip()]
 
 
+# Các cookie "chữ ký" để đoán site khi người dùng quên ghi tên
+_HINTS = {
+    "fb": ("facebook.com", "c_user=", "xs=", "datr=", "sb=", "fr="),
+    "ig": ("instagram.com", "ds_user_id=", "sessionid=", "csrftoken="),
+    "yt": ("youtube.com", "google.com", "sapisid=", "sid=", "__secure-3psid="),
+}
+
+
+def detect(text: str) -> str | None:
+    """Đoán site từ nội dung cookie (để cho phép chỉ gửi file, không cần ghi tên)."""
+    low = (text or "").lower()
+    for site, hints in _HINTS.items():
+        if any(h in low for h in hints):
+            return site
+    return None
+
+
+def _from_json(site: str, text: str) -> str | None:
+    """Đổi file JSON của extension (EditThisCookie / Cookie-Editor) sang Netscape."""
+    try:
+        data = json.loads(text)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(data, dict):
+        data = data.get("cookies") or data.get("Cookies") or []
+    if not isinstance(data, list) or not data:
+        return None
+    domain = "." + SITES.get(norm(site), "instagram.com")
+    rows = []
+    for c in data:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip()
+        val = str(c.get("value") or "").strip()
+        dom = str(c.get("domain") or "").strip() or domain
+        if not name:
+            continue
+        exp = c.get("expirationDate") or c.get("expires") or c.get("expiry") or 0
+        try:
+            exp = int(float(exp))
+        except (TypeError, ValueError):
+            exp = 0
+        secure = "TRUE" if c.get("secure") else "FALSE"
+        line = "\t".join([dom, "TRUE", str(c.get("path") or "/"), secure, str(exp), name, val])
+        if c.get("httpOnly"):
+            line = "#HttpOnly_" + line
+        rows.append(line)
+    return "\n".join(rows) if rows else None
+
+
+def _from_header(site: str, text: str) -> str | None:
+    """Đổi chuỗi 'name=value; name2=value2' (copy từ DevTools → Cookie) sang Netscape."""
+    raw = " ".join(ln.strip() for ln in (text or "").replace("\r\n", "\n").split("\n") if ln.strip())
+    raw = re.sub(r"(?i)^\s*cookie\s*:\s*", "", raw).strip()
+    if "\t" in raw or not raw:
+        return None
+    if "=" not in raw or ";" not in raw and " " in raw.split("=", 1)[1]:
+        return None
+    domain = "." + SITES.get(norm(site), "instagram.com")
+    rows, seen = [], set()
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, val = part.split("=", 1)
+        name = name.strip()
+        if not name or name.lower() in ("path", "domain", "expires", "max-age", "samesite"):
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        rows.append("\t".join([domain, "TRUE", "/", "TRUE", "0", name, val.strip()]))
+    return "\n".join(rows) if rows else None
+
+
+def normalize(site: str, text: str) -> str:
+    """Chuẩn hoá mọi kiểu cookie người dùng dán/send về đúng Netscape cookies.txt.
+
+    Nhận 3 kiểu: file cookies.txt (Netscape), JSON export của extension,
+    hoặc header Cookie copy từ DevTools. Không nhận ra thì trả nguyên văn.
+    """
+    body = (text or "").replace("\r\n", "\n").strip()
+    if not body:
+        return ""
+    site = norm(site)
+    # cookie của trang khác thì để nguyên -> valid() báo đúng lỗi
+    guess = detect(body)
+    if guess and guess != site:
+        return body
+    first = body.lstrip()[:1]
+    if first in ("[", "{"):
+        got = _from_json(site, body)
+        if got:
+            return got
+    # Netscape thật: dòng dữ liệu có >= 7 cột tab
+    for ln in body.split("\n"):
+        probe = ln[11:] if ln.startswith("#HttpOnly_") else ln
+        if not probe.startswith("#") and len(probe.split("\t")) >= 7:
+            return body
+    got = _from_header(site, body)
+    if got:
+        return got
+    return body
+
+
 def valid(site: str, text: str) -> tuple[bool, str]:
     """Kiểm tra nội dung có phải cookies.txt Netscape đúng site không."""
     site = norm(site)
     domain = SITES.get(site, "")
+    text = normalize(site, text)
     rows = _lines(text)
     if not rows:
         return False, "Nội dung rỗng."
@@ -78,6 +186,7 @@ def valid(site: str, text: str) -> tuple[bool, str]:
 
 def save(site: str, text: str) -> tuple[int, str]:
     site = norm(site)
+    text = normalize(site, text)
     ok, info = valid(site, text)
     if not ok:
         return 0, info
