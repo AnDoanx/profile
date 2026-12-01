@@ -716,6 +716,29 @@ def _ytdlp_attempt(video_id: str, client: list[str], ext_pref: str = "m4a") -> t
         return None, {}
 
 
+async def _first_ok(coros) -> tuple[bytes | None, dict]:
+    """Lấy kết quả ĐẦU TIÊN có dữ liệu, huỷ phần còn lại.
+
+    Bản cũ dùng asyncio.gather -> phải chờ TẤT CẢ instance (mỗi cái timeout 8s
+    + tải 90s) mới trả về, nên /sing có lúc treo 1–2 phút dù đã có nhạc.
+    """
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    pending = set(tasks)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for d in done:
+                if d.cancelled() or d.exception() is not None:
+                    continue
+                res = d.result()
+                if res and res[0]:
+                    return res
+    finally:
+        for t in pending:
+            t.cancel()
+    return None, {}
+
+
 async def _piped_audio(video_id: str, hosts: list[str] | None = None) -> tuple[bytes | None, dict]:
     async def one(base: str) -> tuple[bytes | None, dict]:
         data = await http.fetch_json(f"{base}/streams/{video_id}", timeout=8, retries=0)
@@ -738,11 +761,7 @@ async def _piped_audio(video_id: str, hosts: list[str] | None = None) -> tuple[b
                 }
         return None, {}
 
-    results = await asyncio.gather(*(one(b) for b in (hosts or PIPED_INSTANCES)), return_exceptions=True)
-    for r in results:
-        if isinstance(r, tuple) and r[0]:
-            return r
-    return None, {}
+    return await _first_ok([one(b) for b in (hosts or PIPED_INSTANCES)])
 
 
 async def _invidious_audio(video_id: str, hosts: list[str] | None = None) -> tuple[bytes | None, dict]:
@@ -772,11 +791,7 @@ async def _invidious_audio(video_id: str, hosts: list[str] | None = None) -> tup
                 }
         return None, {}
 
-    results = await asyncio.gather(*(one(b) for b in (hosts or INVIDIOUS_INSTANCES)), return_exceptions=True)
-    for r in results:
-        if isinstance(r, tuple) and r[0]:
-            return r
-    return None, {}
+    return await _first_ok([one(b) for b in (hosts or INVIDIOUS_INSTANCES)])
 
 
 # ---------------------------------------------------------------- dò instance sống
@@ -850,7 +865,7 @@ def _to_mp3(data: bytes, ext: str) -> tuple[bytes, str]:
                 pass
 
 
-async def download_audio(video_id: str, timeout: int = 110) -> tuple[io.BytesIO | None, dict]:
+async def download_audio(video_id: str, timeout: int = 95) -> tuple[io.BytesIO | None, dict]:
     """Cache -> yt-dlp (tự chọn client) + piped chạy song song -> client cụ thể."""
     hit = _audio_cache_get(video_id)
     if hit:
@@ -888,7 +903,7 @@ async def _download_audio_inner(video_id: str) -> tuple[io.BytesIO | None, dict]
     # Vòng 1: chỉ 2 tuyến (yt-dlp tự chọn client + piped) — ít tiến trình, đỡ tranh CPU,
     # thực tế nhanh hơn hẳn kiểu 5 tuyến cùng lúc.
     first = [asyncio.create_task(via_ytdlp([])), asyncio.create_task(via_piped())]
-    got = await _race(first, timeout=45)
+    got = await _race(first, timeout=20)
     if got:
         return got
 
@@ -902,7 +917,7 @@ async def _download_audio_inner(video_id: str) -> tuple[io.BytesIO | None, dict]
     second = [asyncio.create_task(via_ytdlp(["tv", "android_vr", "ios"])),
               asyncio.create_task(via_ytdlp(["web_safari", "mweb"])),
               asyncio.create_task(via_invidious())]
-    got = await _race(second, timeout=45)
+    got = await _race(second, timeout=25)
     if got:
         return got
 
@@ -922,7 +937,7 @@ async def _download_audio_inner(video_id: str) -> tuple[io.BytesIO | None, dict]
     if inv_hosts:
         third.append(asyncio.create_task(via_inv_dyn()))
     if third:
-        got = await _race(third, timeout=40)
+        got = await _race(third, timeout=25)
         if got:
             return got
     return None, {}
