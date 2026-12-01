@@ -2,7 +2,13 @@
 # -*- coding: utf-8 -*-
 """Tải video / ảnh / audio TikTok (chỉ TikTok).
 
-Nguồn: tikwm.com (API công khai, không cần cookie) -> dự phòng yt-dlp.
+Thứ tự ưu tiên (bản nhanh):
+  1. Đọc thẳng trang TikTok  (~0.3–0.7s)  -> bài dạng ẢNH lấy được ngay imagePost
+  2. tikwm API (2 host chạy SONG SONG)    -> video không logo + nhạc nền
+  3. yt-dlp (dự phòng cuối)
+
+Bản cũ gọi tikwm trước (12–15s/lần, 4 lần nối tiếp = tới 85s) rồi mới đọc trang
+(timeout 25s + retry) nên một bài ảnh mất 2–3 phút. Giờ ảnh xong trong 1–2s.
 """
 
 import asyncio
@@ -98,50 +104,18 @@ def _out_dir(tag: str) -> "os.PathLike":
     return p
 
 
-# ------------------------------------------------------------------ tikwm API
-API = "https://www.tikwm.com/api/"
-API_HOSTS = ("https://www.tikwm.com/api/", "https://tikwm.com/api/")
-
 MOBILE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 )
 
+PAGE_HEADERS = {
+    "User-Agent": MOBILE_UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+}
 
-async def _tikwm(url: str) -> dict | None:
-    """Gọi tikwm — thử nhiều kiểu (POST hd=1 → POST → GET) và 2 host.
-
-    tikwm hay trả 429 / quá thời gian khi bị gọi dồn; trước đây chỉ thử 1 lần
-    nên bài dạng ẢNH (chỉ tikwm lấy được, yt-dlp không hỗ trợ) là hỏng luôn.
-    """
-    attempts = (
-        (API_HOSTS[0], "POST", {"url": url, "hd": "1"}, None, 30),
-        (API_HOSTS[1], "POST", {"url": url, "hd": "1"}, None, 20),
-        (API_HOSTS[0], "GET", None, {"url": url, "hd": "1"}, 20),
-        (API_HOSTS[1], "GET", None, {"url": url, "hd": "1"}, 15),
-    )
-    for api, method, data, params, tmo in attempts:
-        target = api
-        if params:      # http.fetch_json không có tham số params -> ghép query tay
-            target += "?" + "&".join(f"{k}={quote(v)}" for k, v in params.items())
-        try:
-            data_req = await http.fetch_json(
-                target,
-                method=method,
-                data=data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"} if data else None,
-                timeout=tmo,
-                retries=0,
-            )
-        except Exception as e:  # noqa: BLE001
-            log.info("tikwm %s lỗi: %s", method, str(e)[:80])
-            continue
-        if isinstance(data_req, dict) and data_req.get("code") == 0 and data_req.get("data"):
-            return data_req["data"]
-        log.info("tikwm %s không được: %s", method, str(data_req)[:100] if data_req else "rỗng")
-    return None
-
-
+# ------------------------------------------------------------------ trang TikTok
 def _brace_slice(text: str, start: int) -> str | None:
     """Cắt 1 object JSON {...} bắt đầu ở `start` (đếm ngoặc, bỏ qua chuỗi)."""
     depth = 0
@@ -168,24 +142,12 @@ def _brace_slice(text: str, start: int) -> str | None:
     return None
 
 
-async def _scrape_page(url: str) -> dict | None:
-    """Đọc HTML trang TikTok (UA mobile) → ảnh + video + tiêu đề.
+def _unesc(u: str) -> str:
+    return (u or "").replace("\\u002F", "/").replace("\\/", "/").replace("\\u0026", "&")
 
-    Dự phòng khi tikwm chết/rate-limit: trang công khai vẫn nhúng sẵn
-    "imagePost":{"images":[{"imageURL":{"urlList":[...]}}]} cho bài dạng ảnh.
-    """
-    html = await http.fetch_text(
-        url,
-        headers={
-            "User-Agent": MOBILE_UA,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
-        },
-        timeout=25,
-        retries=1,
-    )
-    if not html:
-        return None
+
+def _parse_page(html: str) -> dict:
+    """Rút ảnh / video / tiêu đề từ HTML trang TikTok (không cần đăng nhập)."""
     out: dict = {}
     idx = html.find('"imagePost"')
     if idx > 0:
@@ -197,33 +159,121 @@ async def _scrape_page(url: str) -> dict | None:
                 imgs = []
                 for item in post.get("images") or []:
                     urls = ((item or {}).get("imageURL") or {}).get("urlList") or []
-                    urls = [u for u in urls if isinstance(u, str) and u.startswith("http")]
+                    urls = [_unesc(u) for u in urls if isinstance(u, str) and u.startswith("http")]
                     if urls:
                         imgs.append(urls)
                 if imgs:
                     out["images"] = imgs
             except Exception as e:  # noqa: BLE001
                 log.info("parse imagePost lỗi: %s", str(e)[:80])
-    # video (bài video bình thường) — chỉ dùng khi tikwm fail
-    for pat in (r'"playAddr"\s*:\s*"(https:[^"]+)"',
-                r'"downloadAddr"\s*:\s*"(https:[^"]+)"',
-                r'"playAddr":"(https:\\u002F[^"]+)"'):
+
+    # video (chỉ dùng khi tikwm fail)
+    for pat in (r'"playAddr":"((?:[^"\\]|\\.)*)"',
+                r'"playAddr"\s*:\s*"((?:[^"\\]|\\.)*)"',
+                r'"downloadAddr":"((?:[^"\\]|\\.)*)"'):
         m = re.search(pat, html)
         if m:
-            u = m.group(1).replace("\\u002F", "/").replace("\\/", "/")
+            u = _unesc(m.group(1))
             if u.startswith("http"):
                 out.setdefault("play", u)
                 break
-    m = re.search(r'"desc"\s*:\s*"([^"]{0,200})"', html)
+    m = re.search(r'"desc":"((?:[^"\\]|\\.){0,300})"', html)
     if m:
         try:
-            out["title"] = json.loads(f'"{m.group(1)}"')
+            out["title"] = _unesc(json.loads(f'"{m.group(1)}"'))
         except Exception:  # noqa: BLE001
-            out["title"] = m.group(1)
-    m = re.search(r'"uniqueId"\s*:\s*"([^"]{1,80})"', html)
+            out["title"] = _unesc(m.group(1))
+    m = re.search(r'"uniqueId":"([^"]{1,80})"', html)
     if m:
         out["author"] = {"unique_id": m.group(1)}
+    # bài đã xoá / riêng tư / sai link: TikTok nhúng statusCode 10204 -> báo luôn,
+    # khỏi chờ API 15s rồi yt-dlp 20s (trước đây link chết mất ~40s).
+    if '"statusCode":10204' in html or "Couldn't find this video" in html \
+            or "Video currently unavailable" in html:
+        out["gone"] = True
+    return out
+
+
+async def _page_media(url: str) -> dict | None:
+    """Đọc thẳng trang TikTok (theo redirect của link rút gọn). Rất nhanh (~0.3–0.7s)."""
+    try:
+        html = await asyncio.wait_for(
+            http.fetch_text(url, headers=PAGE_HEADERS, timeout=7, retries=0),
+            timeout=9,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.info("đọc trang lỗi: %s", str(e)[:80])
+        return None
+    if not html:
+        return None
+    out = _parse_page(html)
     return out or None
+
+
+# ------------------------------------------------------------------ tikwm API
+API = "https://www.tikwm.com/api/"
+API_HOSTS = ("https://www.tikwm.com/api/", "https://tikwm.com/api/")
+TIKWM_TIMEOUT = 15
+
+
+async def _tikwm_one(api: str, url: str, hd: bool) -> dict | None:
+    data = {"url": url}
+    if hd:
+        data["hd"] = "1"
+    try:
+        res = await http.fetch_json(
+            api,
+            method="POST",
+            data=data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=TIKWM_TIMEOUT,
+            retries=0,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.info("tikwm %s lỗi: %s", api, str(e)[:80])
+        return None
+    if isinstance(res, dict) and res.get("code") == 0 and res.get("data"):
+        return res["data"]
+    log.info("tikwm %s không được: %s", api, str(res)[:100] if res else "rỗng")
+    return None
+
+
+async def _tikwm(url: str) -> dict | None:
+    """Gọi 2 host SONG SONG, trần cứng 15s.
+
+    Bản cũ: 4 lần nối tiếp (30+20+20+15s) nên link hỏng là treo 1–1.5 phút.
+    """
+    try:
+        return await asyncio.wait_for(_tikwm_race(url), timeout=TIKWM_TIMEOUT)
+    except asyncio.TimeoutError:
+        log.info("tikwm quá %ss", TIKWM_TIMEOUT)
+        return None
+    except Exception as e:  # noqa: BLE001
+        log.info("tikwm lỗi: %s", str(e)[:80])
+        return None
+
+
+async def _tikwm_race(url: str) -> dict | None:
+    tasks = [asyncio.create_task(_tikwm_one(a, url, True)) for a in API_HOSTS]
+    try:
+        for fut in asyncio.as_completed(tasks, timeout=TIKWM_TIMEOUT):
+            data = await fut
+            if data:
+                return data
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+    # lớp cuối: GET (một số lúc POST bị chặn) — chỉ 1 host, 6s
+    try:
+        res = await http.fetch_json(API + "?url=" + quote(url, safe=""), timeout=6, retries=0)
+        if isinstance(res, dict) and res.get("code") == 0 and res.get("data"):
+            return res["data"]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _author(d: dict) -> str:
@@ -231,108 +281,206 @@ def _author(d: dict) -> str:
     return a.get("nickname") or a.get("unique_id") or "TikTok"
 
 
+# ------------------------------------------------------------------ cache metadata
+# tikwm mất 12–15s cho MỖI lần gọi. Bấm "Tải audio (MP3)" ngay sau khi tải video là
+# lại chờ thêm 12s -> nhớ 15 phút cho khỏi gọi lại.
+_CACHE: dict[str, tuple[float, dict]] = {}
+CACHE_TTL = 900
+
+
+def _ckey(url: str) -> str:
+    m = re.search(r"/(?:video|photo)/(\d{6,})", url or "")
+    return m.group(1) if m else (url or "").split("?")[0]
+
+
+def _cget(key: str) -> dict | None:
+    hit = _CACHE.get(key)
+    if not hit:
+        return None
+    ts, data = hit
+    if time.time() - ts > CACHE_TTL:
+        _CACHE.pop(key, None)
+        return None
+    return data
+
+
+def _cput(key: str, data: dict) -> None:
+    if not data:
+        return
+    if len(_CACHE) > 300:
+        _CACHE.clear()
+    _CACHE[key] = (time.time(), data)
+
+
 # ------------------------------------------------------------------ ảnh
 def _to_jpeg(raw: bytes) -> bytes | None:
-    """Chuẩn hoá ảnh về JPEG (Telegram từ chối webp trong album / ảnh hỏng).
+    """Chuẩn hoá ảnh cho Telegram.
 
-    Trả None nếu không đọc được ảnh.
+    Ảnh TikTok vốn đã là JPEG -> trả nguyên (khỏi encode lại, nhanh hơn ~0.1s/tấm
+    và không làm ảnh nặng thêm). Chỉ convert khi là webp/heic/hỏng hoặc quá lớn.
     """
+    if raw[:3] == b"\xff\xd8\xff" and len(raw) <= 9 * 1024 * 1024:
+        return raw
     try:
         from PIL import Image
     except Exception:  # noqa: BLE001
-        if raw[:2] == b"\xff\xd8":
-            return raw
-        return None
+        return raw if raw[:2] == b"\xff\xd8" else None
     try:
         im = Image.open(io.BytesIO(raw))
         im.load()
         if im.mode not in ("RGB", "L"):
             im = im.convert("RGB")
-        if max(im.size) > 3000:                     # ảnh TikTok hay 1080x1920, quá to thì thu
+        if max(im.size) > 3000:
             im.thumbnail((3000, 3000), Image.LANCZOS)
         buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=92, optimize=True)
+        im.save(buf, "JPEG", quality=92)
         return buf.getvalue()
     except Exception as e:  # noqa: BLE001
         log.info("ảnh hỏng: %s", str(e)[:80])
         return None
 
 
+_IMG_SEM = asyncio.Semaphore(10)
+
+
 async def _save_image(urls, out, idx: int) -> MediaItem | None:
     """Tải 1 ảnh (thử lần lượt các CDN trong urlList) → file .jpg thật."""
     if isinstance(urls, str):
         urls = [urls]
-    for u in urls[:3]:
-        if not isinstance(u, str) or not u.startswith("http"):
-            continue
-        raw = await http.download_bytes(
-            u,
-            max_bytes=16 * 1024 * 1024,
-            headers={"Referer": "https://www.tiktok.com/", "Accept": "image/*,*/*"},
-            timeout=45,
-        )
-        if not raw or len(raw) < 1024:
-            continue
-        jpg = await pool.run_cpu(_to_jpeg, raw)
-        if not jpg:
-            continue
-        p = out / f"{idx:02d}.jpg"
-        p.write_bytes(jpg)
-        return MediaItem(str(p), "photo", "", "")
+    async with _IMG_SEM:
+        for u in urls[:2]:
+            if not isinstance(u, str) or not u.startswith("http"):
+                continue
+            raw = await http.download_bytes(
+                u,
+                max_bytes=16 * 1024 * 1024,
+                headers={"Referer": "https://www.tiktok.com/", "Accept": "image/*,*/*"},
+                timeout=12,
+            )
+            if not raw or len(raw) < 1024:
+                continue
+            jpg = await pool.run_cpu(_to_jpeg, raw)
+            if not jpg:
+                continue
+            p = out / f"{idx:02d}.jpg"
+            p.write_bytes(jpg)
+            return MediaItem(str(p), "photo", "", "")
     return None
 
+
+async def _fetch_images(images: list, out) -> list[MediaItem]:
+    jobs = [asyncio.create_task(_save_image(u, out, i))
+            for i, u in enumerate(images[:MAX_PHOTOS])]
+    got = await asyncio.gather(*jobs, return_exceptions=True)
+    items = [it for it in got if isinstance(it, MediaItem)]
+    items.sort(key=lambda it: it.path)      # giữ đúng thứ tự slide
+    return items
 
 
 # ------------------------------------------------------------------ video / ảnh
 MAX_PHOTOS = 20          # bài TikTok dạng ảnh thường 5–20 tấm
 
+# Video: lấy luồng phát của trang (nhanh ~1–3s) thay vì chờ API không-logo (~12s).
+# Nếu thấy video bị dính logo TikTok -> đặt biến môi trường TIKTOK_FAST_VIDEO=0.
+FAST_VIDEO = os.getenv("TIKTOK_FAST_VIDEO", "1").strip() != "0"
+
+
+async def _video_from_stream(play_url: str, url: str, meta: dict) -> DlResult | None:
+    """Tải video thẳng từ luồng của trang (nhanh). Không được thì trả None."""
+    try:
+        raw = await asyncio.wait_for(
+            http.download_bytes(
+                play_url,
+                max_bytes=MAX_UPLOAD_MB * 1024 * 1024,
+                headers={"Referer": "https://www.tiktok.com/", "Accept": "*/*"},
+                timeout=8,
+            ),
+            timeout=10,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.info("luồng trang lỗi: %s", str(e)[:70])
+        return None
+    if not raw or len(raw) < 32 * 1024 or raw[4:8] != b"ftyp":
+        return None
+    p = _out_dir("tt") / "video.mp4"
+    p.write_bytes(raw)
+    return DlResult(items=[MediaItem(
+        str(p), "video",
+        (meta.get("title") or "TikTok").strip(),
+        _author(meta),
+        duration=int(meta.get("duration") or 0),
+        views=int(meta.get("play_count") or 0),
+        thumbnail=meta.get("origin_cover") or meta.get("cover") or "",
+        url=url,
+    )])
+
 
 async def tiktok_media(url: str) -> DlResult:
-    """Tải video HOẶC bộ ảnh (photo post) TikTok.
+    """Tải video HOẶC bộ ảnh (photo post) TikTok — đường nhanh nhất trước."""
+    d: dict = {}
 
-    3 nguồn cho bài dạng ảnh: tikwm → HTML trang TikTok → (video) yt-dlp.
-    """
-    d: dict = await _tikwm(url) or {}
+    # 1) Đọc thẳng trang: bài dạng ảnh có sẵn imagePost -> xong trong ~1s
+    page = await _page_media(url)
+    if page and page.get("gone") and not page.get("images"):
+        return DlResult(
+            error="Bài này đã bị xoá hoặc để chế độ riêng tư nên không tải được.",
+            fatal=True,
+        )
+    if page:
+        d.update({k: v for k, v in page.items() if v})
+        if page.get("images"):
+            out = _out_dir("tt")
+            items = await _fetch_images(page["images"], out)
+            if items:
+                title = (page.get("title") or "TikTok").strip()
+                author = _author(page)
+                for it in items:
+                    it.title = title
+                    it.uploader = author
+                    it.url = url
+                return DlResult(items=items)
+            log.info("trang có %d ảnh nhưng tải 0 tấm -> thử tikwm", len(page["images"]))
 
-    # tikwm không trả ảnh (rate limit / bài mới) -> đọc thẳng trang
-    if not d.get("images") or not d.get("play"):
-        page = await _scrape_page(url)
-        if page:
-            if page.get("images") and not d.get("images"):
-                d["images"] = page["images"]
-                log.info("ảnh lấy từ trang TikTok (%d tấm)", len(page["images"]))
-            if page.get("play") and not d.get("play"):
-                d["play"] = page["play"]
-            if page.get("title") and not d.get("title"):
-                d["title"] = page["title"]
-            if page.get("author") and not d.get("author"):
-                d["author"] = page["author"]
+    # 2) Video: thử luồng của trang trước (nhanh), không được mới chờ tikwm
+    if FAST_VIDEO and not d.get("images") and d.get("play"):
+        quick = await _video_from_stream(d["play"], url, d)
+        if quick:
+            return quick
+
+    # 3) tikwm (video không logo / nhạc nền) — chỉ gọi khi trang không có ảnh
+    if not d.get("images"):
+        key = _ckey(url)
+        tw = _cget(key) or await _tikwm(url)
+        if tw:
+            _cput(key, tw)
+            d.update({k: v for k, v in tw.items() if v})
 
     if not d:
-        log.info("tikwm + trang đều fail -> yt-dlp")
-        return await _ytdlp(url, "video")
+        # Không đọc được trang mới thử yt-dlp; trang đọc được mà rỗng thì TikTok
+        # đang chặn IP -> yt-dlp cũng tèo, trả lỗi luôn cho nhanh.
+        if page is None:
+            log.info("không đọc được trang -> yt-dlp")
+            return await _ytdlp(url, "video")
+        return DlResult(error="TikTok không trả dữ liệu cho bài này. Thử lại sau 1 phút.")
 
     title = (d.get("title") or "TikTok").strip()
     author = _author(d)
 
+    # bài dạng ẢNH: ưu tiên ảnh (tikwm cũng trả kèm "play" cho bài ảnh -> bỏ qua)
     images = [u for u in (d.get("images") or []) if u]
     if images:
         out = _out_dir("tt")
-        jobs = [
-            asyncio.create_task(_save_image(u, out, i))
-            for i, u in enumerate(images[:MAX_PHOTOS])
-        ]
-        got = await asyncio.gather(*jobs, return_exceptions=True)
-        items = [it for it in got if isinstance(it, MediaItem)]
+        items = await _fetch_images(images, out)
         if items:
             for it in items:
                 it.title = title
                 it.uploader = author
                 it.url = url
             return DlResult(items=items)
-        return DlResult(
-            error="Bài dạng ảnh nhưng không tải được tấm nào (TikTok chặn CDN). Thử lại sau 1 phút."
-        )
+        if not (d.get("hdplay") or d.get("play")):
+            return DlResult(
+                error="Bài dạng ảnh nhưng không tải được tấm nào (TikTok chặn CDN). Thử lại sau 1 phút."
+            )
 
     video_url = d.get("hdplay") or d.get("play") or d.get("wmplay")
     if not video_url:
@@ -341,8 +489,8 @@ async def tiktok_media(url: str) -> DlResult:
     raw = await http.download_bytes(
         video_url,
         max_bytes=MAX_UPLOAD_MB * 1024 * 1024,
-        headers={"Referer": "https://www.tiktok.com/"},
-        timeout=180,
+        headers={"Referer": "https://www.tiktok.com/", "Accept": "*/*"},
+        timeout=90,
     )
     if not raw:
         got = await _ytdlp(url, "video")
@@ -360,7 +508,6 @@ async def tiktok_media(url: str) -> DlResult:
     )])
 
 
-
 # ------------------------------------------------------------------ audio
 def _ffmpeg_to_mp3(src: str, dst: str) -> bool:
     """Tách audio từ video -> mp3 bằng ffmpeg. Trả về True nếu ra file thật."""
@@ -371,7 +518,7 @@ def _ffmpeg_to_mp3(src: str, dst: str) -> bool:
         r = subprocess.run(
             [exe, "-y", "-loglevel", "error", "-i", src, "-vn",
              "-acodec", "libmp3lame", "-b:a", "192k", dst],
-            capture_output=True, timeout=180,
+            capture_output=True, timeout=120,
         )
         return r.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 1024
     except Exception as e:  # noqa: BLE001
@@ -394,8 +541,12 @@ def _sniff_ext(raw: bytes, default: str = ".mp3") -> str:
 
 
 async def tiktok_audio(url: str) -> DlResult:
-    """Lấy âm thanh bài TikTok — 4 lớp dự phòng, lớp nào được trước lấy trước."""
-    d = await _tikwm(url)
+    """Lấy âm thanh bài TikTok — lớp nào được trước lấy trước."""
+    key = _ckey(url)
+    d = _cget(key)
+    if not d:
+        d = await _tikwm(url)
+        _cput(key, d or {})
     out = _out_dir("ta")
     meta_title = (d or {}).get("title") or "TikTok audio"
     meta_author = _author(d or {}) or ""
@@ -406,7 +557,7 @@ async def tiktok_audio(url: str) -> DlResult:
         music = d.get("music_info") or {}
         music_url = music.get("play")
         if music_url:
-            raw = await http.download_bytes(music_url, max_bytes=MAX_UPLOAD_MB * 1024 * 1024, timeout=120)
+            raw = await http.download_bytes(music_url, max_bytes=MAX_UPLOAD_MB * 1024 * 1024, timeout=60)
             if raw and len(raw) > 1024:
                 ext = _sniff_ext(raw)
                 p = out / f"audio{ext}"
@@ -418,32 +569,36 @@ async def tiktok_audio(url: str) -> DlResult:
                     duration=int(music.get("duration") or d.get("duration") or 0),
                     thumbnail=meta_cover, url=url,
                 )])
-            log.info("nhạc nền tikwm tải hụt -> tách từ video")
 
-    # --- lớp 2: tải luôn video rồi tách mp3 (không cần yt-dlp)
-    if d:
+        # --- lớp 2: tải video rồi tách mp3
         video_url = d.get("hdplay") or d.get("play") or d.get("wmplay")
         if video_url:
-            raw = await http.download_bytes(video_url, max_bytes=MAX_UPLOAD_MB * 1024 * 1024, timeout=180)
-            if raw and len(raw) > 1024:
-                src = out / "src.mp4"
-                src.write_bytes(raw)
-                dst = out / "audio.mp3"
-                if _ffmpeg_to_mp3(str(src), str(dst)):
+            tmp = out / "src.mp4"
+            raw = await http.download_bytes(
+                video_url, max_bytes=MAX_UPLOAD_MB * 1024 * 1024, timeout=90,
+                headers={"Referer": "https://www.tiktok.com/"},
+            )
+            if raw and len(raw) > 4096:
+                tmp.write_bytes(raw)
+                mp3 = out / "audio.mp3"
+                ok = await pool.run_cpu(_ffmpeg_to_mp3, str(tmp), str(mp3))
+                if ok:
                     try:
-                        src.unlink()
-                    except OSError:
+                        tmp.unlink()
+                    except Exception:  # noqa: BLE001
                         pass
                     return DlResult(items=[MediaItem(
-                        str(dst), "audio", title=meta_title.strip()[:120],
-                        uploader=meta_author, duration=int(d.get("duration") or 0),
+                        str(mp3), "audio", title=meta_title[:120],
+                        uploader=meta_author,
+                        duration=int(d.get("duration") or 0),
                         thumbnail=meta_cover, url=url,
                     )])
-            log.info("tách mp3 từ video hụt -> yt-dlp")
 
-    # --- lớp 3 + 4: yt-dlp (tự tách mp3 nếu máy có ffmpeg)
+    # --- lớp 3: yt-dlp
     res = await _ytdlp(url, "audio")
-    return res
+    if res.items:
+        return res
+    return DlResult(error=res.error or "Không lấy được âm thanh bài này")
 
 
 # ------------------------------------------------------------------ yt-dlp dự phòng
@@ -451,86 +606,70 @@ def _ytdlp_sync(url: str, kind: str) -> DlResult:
     out_dir = tempfile.mkdtemp(dir=str(TMP_DIR))
     opts = {
         "outtmpl": os.path.join(out_dir, "%(id)s.%(ext)s"),
-        "logger": _QUIET,
         "quiet": True,
         "no_warnings": True,
-        "nocheckcertificate": True,
-        "no_cache_dir": True,
+        "noprogress": True,
+        "logger": _QUIET,
+        "socket_timeout": 12,
+        "retries": 1,
         "noplaylist": True,
-        "retries": 3,
-        "fragment_retries": 3,
-        "socket_timeout": 25,
-        "max_filesize": MAX_UPLOAD_MB * 1024 * 1024,
-        "restrictfilenames": True,
-        "concurrent_fragment_downloads": 4,
-        "http_headers": {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
-            ),
-            "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
-        },
+        "nocheckcertificate": True,
+        # 3 client hay dùng nhất — bản cũ thử dài hơn nhưng chậm gấp mấy lần
+        "extractor_args": {"tiktok": {"api_hostname": ["api16-normal-c-useast1a.tiktokv.com"]}},
     }
     if kind == "audio":
-        opts["format"] = "ba[ext=m4a]/ba/bestaudio"
-        opts["postprocessors"] = [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "mp3",
-            "preferredquality": "192",
-        }]
+        opts["format"] = "bestaudio/best"
     else:
-        opts["format"] = (
-            f"b[ext=mp4][filesize<{MAX_UPLOAD_MB}M]/"
-            f"bv*[filesize<{MAX_UPLOAD_MB}M]+ba/b[ext=mp4]/b"
-        )
-        opts["merge_output_format"] = "mp4"
-
+        opts["format"] = "mp4/best"
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True) or {}
+            info = ydl.extract_info(url, download=True)
+            if not info:
+                return DlResult(error="yt-dlp không đọc được bài này")
+            if info.get("entries"):
+                info = info["entries"][0]
+            path = ydl.prepare_filename(info)
+            if not os.path.exists(path):
+                base = os.path.splitext(path)[0]
+                for f in os.listdir(out_dir):
+                    if os.path.splitext(f)[0] == os.path.basename(base):
+                        path = os.path.join(out_dir, f)
+                        break
+            if not os.path.exists(path):
+                return DlResult(error="yt-dlp không tải được tệp")
+            item = MediaItem(
+                path, "audio" if kind == "audio" else "video",
+                title=(info.get("title") or "TikTok")[:120],
+                uploader=info.get("uploader") or "",
+                duration=int(info.get("duration") or 0),
+                views=int(info.get("view_count") or 0),
+                url=url,
+            )
+            return DlResult(items=[item])
     except Exception as e:  # noqa: BLE001
-        shutil.rmtree(out_dir, ignore_errors=True)
-        msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e) or "")
-        first = msg.splitlines()[0] if msg else "lỗi không rõ"
-        if "Private" in first or "private" in first:
-            return DlResult(error="Video ở chế độ riêng tư")
-        return DlResult(error=first[:160])
-
-    files = [f for f in os.listdir(out_dir) if not f.endswith((".part", ".ytdl"))]
-    if not files:
-        shutil.rmtree(out_dir, ignore_errors=True)
-        return DlResult(error="Không tải được file (quá lớn hoặc bị chặn)")
-
-    ext = files[0].rsplit(".", 1)[-1].lower()
-    if kind == "audio":
-        k = "audio"
-    elif ext in ("jpg", "jpeg", "png", "webp"):
-        k = "photo"
-    else:
-        k = "video"
-    item = MediaItem(
-        path=os.path.join(out_dir, files[0]),
-        kind=k,
-        title=(info.get("title") or "") if isinstance(info, dict) else "",
-        uploader=(info.get("uploader") or "") if isinstance(info, dict) else "",
-        duration=int((info.get("duration") or 0) if isinstance(info, dict) else 0),
-        views=int((info.get("view_count") or 0) if isinstance(info, dict) else 0),
-        thumbnail=(info.get("thumbnail") or "") if isinstance(info, dict) else "",
-        url=url,
-    )
-    return DlResult(items=[item])
+        msg = str(e)
+        low = msg.lower()
+        if "unsupported url" in low:
+            return DlResult(error="Bài này là dạng ẢNH — đang thử lại nguồn khác…")
+        log.info("yt-dlp fail: %s", msg[:120])
+        return DlResult(error=f"Không tải được: {msg[:120]}")
 
 
 async def _ytdlp(url: str, kind: str) -> DlResult:
     loop = asyncio.get_running_loop()
-    return await pool.run_io(_ytdlp_sync, url, kind)
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(None, _ytdlp_sync, url, kind), timeout=12,
+        )
+    except asyncio.TimeoutError:
+        return DlResult(error="Nguồn dự phòng phản hồi quá chậm")
 
 
 # ------------------------------------------------------------------ entry
 async def download(url: str, kind: str = "video") -> DlResult:
     url = (url or "").strip()
     if not is_tiktok(url):
-        return DlResult(error="Bot chỉ hỗ trợ TikTok")
+        return DlResult(error="Bot chỉ tải TikTok")
     if kind == "audio":
         return await tiktok_audio(url)
     return await tiktok_media(url)
@@ -539,8 +678,17 @@ async def download(url: str, kind: str = "video") -> DlResult:
 def cleanup(items: list[MediaItem]) -> None:
     for it in items:
         try:
-            d = os.path.dirname(it.path)
-            if d and str(TMP_DIR) in d:
-                shutil.rmtree(d, ignore_errors=True)
+            os.unlink(it.path)
         except Exception:  # noqa: BLE001
             pass
+    # dọn thư mục tạm cũ (>2h) — tránh đầy đĩa trên Railway
+    try:
+        now = time.time()
+        for d in TMP_DIR.iterdir():
+            try:
+                if d.is_dir() and now - d.stat().st_mtime > 7200:
+                    shutil.rmtree(d, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
