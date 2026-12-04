@@ -18,7 +18,7 @@ TMP_DIR.mkdir(parents=True, exist_ok=True)
 # ================= TOKEN & QUYỀN =================
 BOT_TOKEN = os.getenv(
     "BOT_TOKEN",
-    "8949220582:AAE6zt_01TePivwodfw7dVmSWn0prRCvFw8",
+    "8949220582:AAGeyMr7xTnuRWCvGLnb2ORHmGFqrm2efYw",
 ).strip()
 
 if not BOT_TOKEN or ":" not in BOT_TOKEN:
