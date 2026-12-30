@@ -1012,9 +1012,62 @@ def ansi_strip(text: str) -> str:
     return _ANSI_RE.sub("", "" if text is None else str(text))
 
 
+# ---- khối "sống": 1 tin nhắn duy nhất, sửa liên tục, xong thì tự xoá ----
+_LIVE: dict = {"blocks": [], "tick": 0.8, "delete_after": 6.0, "on": True,
+               "max_chars": 3600, "max_blocks": 6}
+
+
+class _Block:
+    """Một tin nhắn log đang được sửa trực tiếp trong chat admin."""
+
+    __slots__ = ("lines", "msg", "dirty", "done", "done_at", "t0")
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.msg: dict = {}
+        self.dirty = True
+        self.done = False
+        self.done_at = 0.0
+        self.t0 = 0.0
+
+    def add(self, text: str) -> None:
+        for ln in (str(text or "").splitlines() or [""]):
+            self.lines.append(ln)
+        if len(self.lines) > 400:
+            del self.lines[: len(self.lines) - 400]
+        self.dirty = True
+
+    def render(self) -> str:
+        import html as _html
+
+        lines = list(self.lines)
+        maxc = int(_LIVE.get("max_chars") or 3600)
+        while len(lines) > 3 and len("\n".join(lines)) > maxc:
+            lines.pop(0)
+            lines[0] = "… (cắt bớt phần đầu)"
+        return f"<pre>{_html.escape(chr(10).join(lines))}</pre>"
+
+
+def _active_block():
+    for b in reversed(_LIVE.get("blocks") or []):
+        if not b.done:
+            return b
+    return None
+
+
 def _tg_push(text: str) -> None:
+    if not _TG.get("chats") or not _TG.get("running"):
+        return
+    if _LIVE.get("on"):
+        blk = _active_block()
+        if blk is not None:
+            try:
+                blk.add(ansi_strip(text))
+                return
+            except Exception:  # noqa: BLE001
+                pass
     q = _TG.get("q")
-    if q is None or not _TG.get("chats") or not _TG.get("running"):
+    if q is None:
         return
     try:
         if q.qsize() >= _MAXQ:
@@ -1061,10 +1114,14 @@ async def _tg_send(text: str) -> None:
     bot = _TG.get("bot")
     if bot is None:
         return
+    due = time.monotonic() + float(_LIVE.get("delete_after") or 6.0)
     for chat in list(_TG.get("chats") or []):
         try:
-            await bot.send_message(chat_id=chat, text=body, parse_mode="HTML",
-                                   disable_notification=True)
+            m = await bot.send_message(chat_id=chat, text=body, parse_mode="HTML",
+                                       disable_notification=True)
+            mid = getattr(m, "message_id", None) or (m or {}).get("message_id")
+            if mid:
+                _LIVE.setdefault("trash", []).append((chat, mid, due))
         except Exception:  # noqa: BLE001
             pass
 
@@ -1075,9 +1132,12 @@ async def _tg_worker() -> None:
 
     while _TG.get("running"):
         try:
-            await _aio.sleep(float(_TG.get("interval") or 2.0))
+            await _aio.sleep(float(_LIVE.get("tick") or 0.8))
+            await _live_flush()
             if not _TG.get("chats"):
                 continue
+            if _LIVE.get("on") and _active_block() is not None:
+                continue   # log đang chảy vào khối sống, không gửi tin rời
             maxc = int(_TG.get("max_chars") or 3500)
             buf: list[str] = []
             size = 0
@@ -1139,6 +1199,11 @@ def attach_telegram(bot, chat_ids, *, level: int = logging.INFO,
 def detach_telegram() -> None:
     """Tắt cầu nối Telegram."""
     _TG["running"] = False
+    try:
+        _LIVE["blocks"] = []
+        _LIVE["trash"] = []
+    except Exception:  # noqa: BLE001
+        pass
     t = _TG.get("task")
     if t is not None:
         try:
@@ -1172,6 +1237,54 @@ def _trace_ts() -> str:
     return _t.strftime("%H:%M:%S")
 
 
+async def _live_flush() -> None:
+    """Sửa nội dung tin nhắn log cho từng chat admin; xong -> xoá."""
+    bot = _TG.get("bot")
+    if bot is None:
+        return
+    now = time.monotonic()
+    keep: list = []
+    for b in list(_LIVE.get("blocks") or []):
+        if b.dirty:
+            body = b.render()
+            for chat in list(_TG.get("chats") or []):
+                mid = b.msg.get(chat)
+                try:
+                    if mid is None:
+                        m = await bot.send_message(chat_id=chat, text=body,
+                                                   parse_mode="HTML",
+                                                   disable_notification=True)
+                        b.msg[chat] = getattr(m, "message_id", None) or m["message_id"]
+                    else:
+                        await bot.edit_message_text(chat_id=chat, message_id=mid,
+                                                    text=body, parse_mode="HTML")
+                except Exception as e:  # noqa: BLE001
+                    if "not modified" in str(e).lower():
+                        continue
+            b.dirty = False
+        if b.done and (now - b.done_at) >= float(_LIVE.get("delete_after") or 6.0):
+            for chat, mid in list(b.msg.items()):
+                try:
+                    await bot.delete_message(chat_id=chat, message_id=mid)
+                except Exception:  # noqa: BLE001
+                    pass
+            continue
+        keep.append(b)
+    _LIVE["blocks"] = keep
+    trash = _LIVE.get("trash") or []
+    if trash:
+        left = []
+        for chat, mid, due in trash:
+            if now >= float(due):
+                try:
+                    await bot.delete_message(chat_id=chat, message_id=mid)
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                left.append((chat, mid, due))
+        _LIVE["trash"] = left
+
+
 def trace_begin(name: str, who: str = "", args: str = ""):
     """Ghi lúc bắt đầu xử lý 1 lệnh. Trả về mốc thời gian để tính thời lượng."""
     import time as _t
@@ -1184,7 +1297,17 @@ def trace_begin(name: str, who: str = "", args: str = ""):
     extra = " ".join(str(args or "").split())
     if extra:
         line += f"\n│    ↳ {extra[:160]}"
-    _tg_push(ansi_strip(line))
+    line = ansi_strip(line)
+    if _LIVE.get("on") and _TG.get("running"):
+        blk = _Block()
+        blk.t0 = t0
+        blk.add(line)
+        blocks = _LIVE.setdefault("blocks", [])
+        blocks.append(blk)
+        if len(blocks) > int(_LIVE.get("max_blocks") or 6):
+            del blocks[: len(blocks) - int(_LIVE.get("max_blocks") or 6)]
+        return t0
+    _tg_push(line)
     return t0
 
 
@@ -1203,7 +1326,28 @@ def trace_end(name: str, t0=None, err: str | None = None) -> None:
         line = f"{_TRACE_END}✖ {tag}  ·  {dt:.2f}s  ·  {str(err)[:180]}"
     else:
         line = f"{_TRACE_END}✔ {tag}  ·  {dt:.2f}s"
-    _tg_push(ansi_strip(line))
+    line = ansi_strip(line)
+    blk = None
+    if _LIVE.get("on"):
+        for b in reversed(_LIVE.get("blocks") or []):
+            if not b.done and abs(float(b.t0) - float(t0)) < 1e-6:
+                blk = b
+                break
+        if blk is None:
+            blk = _active_block()
+    if blk is not None:
+        if abs(float(blk.t0) - float(t0 or 0.0)) > 1e-6:
+            try:
+                dt = max(0.0, _t.monotonic() - float(blk.t0))
+                line = (f"{_TRACE_END}✖ {tag}  ·  {dt:.2f}s  ·  {str(err)[:180]}" if err
+                        else f"{_TRACE_END}✔ {tag}  ·  {dt:.2f}s")
+            except Exception:  # noqa: BLE001
+                pass
+        blk.add(line)
+        blk.done = True
+        blk.done_at = _t.monotonic()
+        return
+    _tg_push(line)
 
 
 def trace_step(text: str) -> None:
