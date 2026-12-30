@@ -777,17 +777,15 @@ def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
         B.row(B.btn("Banner", cb="p_banner", style=B.BLUE, icon="🖼"),
               B.btn("ID", cb="p_id", style=B.BLUE, icon="🆔")),
         B.row(B.btn("Cover nhạc", cb="p_cover", style=B.GREEN, icon="💿"),
-              B.btn("VIP · Stars", cb="p_stars", style=B.GREEN, icon="⭐")),
-        B.row(B.btn("Ảnh 18+", cb="p_anh18", style=B.RED, icon="🔞"),
-              B.btn("War / Spam", cb="p_war", style=B.RED, icon="⚔")),
+              B.btn("VIP · Lượt", cb="p_stars", style=B.GREEN, icon="🎟")),
+        B.row(B.btn("War / Spam", cb="p_war", style=B.RED, icon="⚔")),
         B.row(B.btn("Dịch", cb="p_dich", style=B.GREEN, icon="🧭"),
               B.btn("Ủng hộ", cb="p_donate", style=B.GREEN, icon="💝")),
         B.row(B.btn("Dọn tệp tạm", cb="p_clean", style=B.RED, icon="🗑")),
         B.row(B.btn("Tất cả lệnh", cb="p_help", style=B.BLUE, icon="📋")),
     ]
     if is_admin:
-        rows.append(B.row(B.btn("Giờ ngủ", cb="p_sleep", style=B.BLUE, icon="🌙"),
-                          B.btn("Trạng thái", cb="p_status", style=B.GREEN, icon="📊")))
+        rows.append(B.row(B.btn("Trạng thái", cb="p_status", style=B.GREEN, icon="📊")))
         rows.append(B.row(B.btn("Quảng cáo", cb="p_qc", style=B.GREEN, icon="📢"),
                           B.btn("Bảo trì", cb="p_bt", style=B.BLUE, icon="🔧")))
         rows.append(B.row(B.btn("Bảng điều khiển", cb="a_panel", style=B.GREEN, icon="⚙️")))
@@ -4113,12 +4111,12 @@ async def post_init(app: Application):
         BotCommand("sticker", "Ảnh thành sticker"),
         BotCommand("getid", "Xem User ID / Chat ID"),
         BotCommand("js", "Lấy UID emoji premium"),
-        BotCommand("anh18", "Ảnh 18+ theo chủ đề (nút bấm)"),
-        BotCommand("vdgai", "Video ngắn 18+"),
+# [ĐÃ TẮT]         BotCommand("anh18", "Ảnh 18+ theo chủ đề (nút bấm)"),
+# [ĐÃ TẮT]         BotCommand("vdgai", "Video ngắn 18+"),
         BotCommand("cover", "Đổi tên + ảnh bìa bài hát"),
         BotCommand("fb", "Facebook: lấy ID + avatar"),
         BotCommand("ping", "Kiểm tra độ trễ"),
-        BotCommand("stars", "Mua VIP bằng Telegram Stars"),
+        BotCommand("stars", "Mua lượt VIP (Telegram Stars)"),
         BotCommand("vip", "Xem hạn VIP"),
     ]
     # Menu mặc định: KHÔNG có lệnh admin
@@ -4143,7 +4141,7 @@ async def post_init(app: Application):
         BotCommand("qcstop", "Dừng rải quảng cáo"),
         BotCommand("baotri", "Bảo trì bot / từng lệnh"),
         BotCommand("status", "Trạng thái hệ thống"),
-        BotCommand("sleep", "Giờ ngủ của nhóm"),
+# [ĐÃ TẮT]         BotCommand("sleep", "Giờ ngủ của nhóm"),
     ]
     for aid in admins.all_ids():
         try:
@@ -4422,9 +4420,9 @@ def build_app(base_url: str | None = None) -> Application:
     reg(["getid", "id"], cmd_getid)
     reg("sticker", cmd_sticker)
     reg(["js", "getemoji", "emojiuid"], cmd_js)
-    reg(["anh18", "18", "anhsex"], cmd_anh18)
+# [ĐÃ TẮT]     reg(["anh18", "18", "anhsex"], cmd_anh18)
     reg("vdgai", cmd_vdgai)
-    reg(["mong", "girl", "bu", "gainhat", "japcosplay", "tw", "anime", "sagiri"], cmd_anh18)
+# [ĐÃ TẮT]     reg(["mong", "girl", "bu", "gainhat", "japcosplay", "tw", "anime", "sagiri"], cmd_anh18)
     reg("war", cmd_war)
     reg("spam", cmd_spam)
     reg("stop", cmd_stop)
@@ -4434,7 +4432,7 @@ def build_app(base_url: str | None = None) -> Application:
     reg(["baotri", "maintenance"], cmd_baotri)
 
     # ---------------- giờ ngủ · Stars
-    reg(["sleep", "gingu"], cmd_sleep)
+# [ĐÃ TẮT]     reg(["sleep", "gingu"], cmd_sleep)
     reg(["stars", "muavip"], stars.cmd_stars)
     reg(["vip"], stars.cmd_vip)
 
@@ -4516,7 +4514,7 @@ def _startup_panel() -> None:
     print(console.box("THÔNG TIN", rows, accent=dc["cyan"]))
     sites = [("TikTok", dc["pink"]), ("Instagram", dc["violet"]),
              ("Facebook", dc["blue"]), ("YouTube", dc["red"]),
-             ("Music", dc["cyan"]), ("TTS", dc["green"]), ("Stars", dc["amber"])]
+             ("Music", dc["cyan"]), ("TTS", dc["green"]), ("Lượt", dc["amber"])]
     line = "  ".join(console.style(n, c, bold=True) for n, c in sites)
     print(" " + console.style("▸", dc["violet"]) + " " + console.style("Đang bật:", dc["slate"])
           + " " + line + "\n")
