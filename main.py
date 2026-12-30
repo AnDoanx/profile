@@ -797,29 +797,31 @@ def back_menu() -> InlineKeyboardMarkup:
 
 
 def dashboard(name: str) -> str:
+    line = "─" * 22
     return (
-        f"👑 <b>{esc(BRAND).upper()}</b>\n"
-        f"<i>bot tiện ích · TikTok · nhạc · ảnh</i>\n"
+        f"╭{line}╮\n"
+        f"  ✦ <b>{esc(BRAND).upper()}</b> ✦\n"
+        f"  <i>bot tiện ích · TikTok · nhạc · ảnh</i>\n"
+        f"╰{line}╯\n"
         f"\n"
-        f"👤 <b>{esc(name)}</b>\n"
-        f"━━━━━━━━━━━━━━━\n"
-        f"🎬 <b>Tải video</b> — TikTok · IG · FB · YouTube, dán link là xong\n"
-        f"🎵 <b>Nhạc</b> — <code>/sing tên bài</code> → 10 bài\n"
-        f"🎧 <b>Nhạc nền TikTok</b> — <code>/mp3 link</code>\n"
-        f"🧭 <b>Dịch</b> — reply tin rồi gửi <code>.</code> · <code>/dich nội dung</code>\n"
+        f"👤 Chào <b>{esc(name)}</b>\n"
+        f"<code>╭ {line}</code>\n"
+        f"🎬 <b>Tải video</b> — dán link <i>TikTok · IG · FB · YouTube</i>\n"
+        f"🎵 <b>Nhạc</b> — <code>/sing tên bài</code> · <code>/mp3 link</code>\n"
+        f"🎤 <b>Giọng nói</b> — <code>/tts nội dung</code> · <code>/voice</code>\n"
+        f"🧭 <b>Dịch</b> — reply tin + gõ <code>.</code> hoặc <code>/dich nội dung</code>\n"
         f"🔎 <b>Info kênh</b> — <code>/getinfo user</code>\n"
-        f"🎤 <b>Giọng nói</b> — <code>/tts nội dung</code>\n"
         f"📸 <b>Chụp web</b> — <code>/capwed link</code>\n"
-        f"🎨 <b>Banner theo tên</b> — <code>/banner Khoa An</code>\n"
-        f"🏷 <b>Đổi tên + bìa nhạc</b> — <code>/cover</code> <i>(reply bài vừa tải)</i>\n"
+        f"🎨 <b>Banner</b> — <code>/banner Khoa An</code>\n"
+        f"🏷 <b>Tên + bìa nhạc</b> — <code>/cover</code> <i>(reply bài vừa tải)</i>\n"
         f"👤 <b>Facebook</b> — <code>/fb link</code> <i>(ID + avatar)</i>\n"
-        f"🆔 <b>ID + avatar + tiểu sử</b> — <code>/id</code>\n"
-        f"🔒 <b>Ảnh 18+</b> — <code>/anh18</code> <i>(chat riêng, có nút chủ đề)</i>\n"
+        f"🆔 <b>ID + tiểu sử</b> — <code>/id</code>\n"
+        f"🔒 <b>Ảnh 18+</b> — <code>/anh18</code> <i>(chat riêng)</i>\n"
         f"🌤 <b>Thời tiết</b> — <code>/thoitiet Hà Nội</code>\n"
-        f"⭐ <b>VIP</b> — <code>/stars</code> <i>(mua bằng Telegram Stars)</i>\n"
-        f"📶 <b>Ping</b> — <code>/ping</code> kiểm tra độ trễ\n"
-        f"━━━━━━━━━━━━━━━\n"
-        f"⏱ <i>{uptime_str(START_TS)}</i>  ·  🕐 <i>{now_vn()}</i>"
+        f"⭐ <b>VIP</b> — <code>/stars</code> <i>(Telegram Stars)</i> · 📶 <code>/ping</code>\n"
+        f"<code>╰ {line}</code>\n"
+        f"⏱ <i>{uptime_str(START_TS)}</i> · 🕐 <i>{now_vn()}</i>\n"
+        f"<i>Chi tiết: /help</i>"
     )
 
 
