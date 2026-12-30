@@ -547,8 +547,47 @@ async def _search_race(keyword: str, limit: int) -> list[dict]:
             ytdlp_job.cancel()
 
 
+
+
+# ------------------------------------------------- SoundCloud (nguồn chính cho /sing)
+async def _sc_search(kw: str, limit: int):
+    try:
+        from core import soundcloud as _sc
+        fn = getattr(_sc, "search", None) or getattr(_sc, "search_songs", None)
+        if fn is None:
+            return []
+        return list(await fn(kw, limit) or [])
+    except Exception as e:  # noqa: BLE001
+        log.info("soundcloud search lỗi: %s", str(e)[:100])
+        return []
+
+
+async def _sc_download(track_id: str):
+    try:
+        from core import soundcloud as _sc
+        fn = getattr(_sc, "download", None) or getattr(_sc, "download_song", None)
+        if fn is None:
+            return None, {}
+        return await fn(track_id)
+    except Exception as e:  # noqa: BLE001
+        log.info("soundcloud download lỗi: %s", str(e)[:100])
+        return None, {}
+
+
 async def _search_and_cache(keyword: str, key: str, limit: int) -> list[dict]:
-    results = await _search_race(keyword, limit)
+    # /sing: ưu tiên SoundCloud (nhanh, không bị YouTube chặn IP); thiếu mới quay sang nguồn khác
+    results = await _sc_search(keyword, limit)
+    if len(results) < limit:
+        try:
+            more = await _search_race(keyword, limit)
+        except Exception:  # noqa: BLE001
+            more = []
+        seen = {t.get("id") for t in results}
+        for t in more:
+            if t.get("id") not in seen:
+                results.append(t)
+            if len(results) >= limit:
+                break
     if results:
         _cache_put(key, results)
         try:
@@ -608,7 +647,10 @@ async def fetch_thumbs(tracks: list[dict], budget: float = THUMB_BUDGET) -> list
             if hit:
                 return hit
         # Ghép URL từ video id: nhanh và không lệ thuộc trường `thumb` của từng nguồn.
-        url = f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else (t.get("thumb") or "")
+        if vid.startswith("sc:"):
+            url = t.get("thumb") or ""
+        else:
+            url = f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else (t.get("thumb") or "")
         if not url:
             return None
         data = await http.download_bytes(url, max_bytes=400_000, timeout=3)
@@ -866,7 +908,22 @@ def _to_mp3(data: bytes, ext: str) -> tuple[bytes, str]:
 
 
 async def download_audio(video_id: str, timeout: int = 95) -> tuple[io.BytesIO | None, dict]:
-    """Cache -> yt-dlp (tự chọn client) + piped chạy song song -> client cụ thể."""
+    """Cache -> (sc: = SoundCloud) -> yt-dlp + piped chạy song song."""
+    hit = _audio_cache_get(video_id)
+    if hit:
+        data, info = hit
+        return _wrap(data, video_id, info.get("ext", "mp3")), info
+    if str(video_id).startswith("sc:"):
+        try:
+            data, info = await asyncio.wait_for(_sc_download(video_id[3:]), timeout=timeout)
+        except asyncio.TimeoutError:
+            return None, {}
+        if not data:
+            return None, {}
+        data = data.getvalue() if hasattr(data, "getvalue") else data
+        info = dict(info or {})
+        _audio_cache_put(video_id, data, info)
+        return _wrap(data, video_id, info.get("ext", "mp3")), info
     hit = _audio_cache_get(video_id)
     if hit:
         data, info = hit
