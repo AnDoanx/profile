@@ -892,6 +892,20 @@ LEVEL_LOOK = {
 }
 
 
+MOD_PALETTE = (
+    PALETTE["cyan"], PALETTE["violet"], PALETTE["blue"], PALETTE["green"],
+    PALETTE["amber"], PALETTE["pink"], PALETTE["teal"], PALETTE["slate"],
+)
+
+
+def _mod_color(name: str) -> str:
+    """Màu ổn định cho từng module (cùng tên -> cùng màu giữa các lần chạy)."""
+    h = 0
+    for ch in name:
+        h = (h * 131 + ord(ch)) & 0xFFFFFFFF
+    return MOD_PALETTE[h % len(MOD_PALETTE)]
+
+
 class Formatter(logging.Formatter):
     """Định dạng log gọn, có màu theo level + tên module."""
 
@@ -903,13 +917,13 @@ class Formatter(logging.Formatter):
         if len(name) > 14:
             name = name[:13] + "…" if utf8_ok() else name[:14]
         msg = record.getMessage()
-        line = (
-            f" {style(ts, PALETTE['dark'])} "
-            f"{style(icon, col, bold=True)} "
-            f"{style(record.levelname.ljust(7), col)} "
-            f"{style(name.ljust(14), PALETTE['violet'])} "
-            f"{style(c['v'], PALETTE['dark'])} {msg}"
-        )
+        mod_col = _mod_color(name)
+        bar = style(c["v"], PALETTE["dark"])
+        head = (f"{style(icon, col, bold=True)} {style(record.levelname.ljust(7), col, bold=True)} "
+                f"{bar} {style(name.ljust(14), mod_col)} {bar} ")
+        if "\n" in msg:
+            msg = msg.replace("\n", f"\n {style(ts, PALETTE['dark'])} {bar} {head}")
+        line = f" {style(ts, PALETTE['dark'])} {bar} {head}{msg}"
         if record.exc_info:
             line += "\n" + style(self.formatException(record.exc_info), PALETTE["dark"])
         return line
