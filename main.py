@@ -33,7 +33,6 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
-    PreCheckoutQueryHandler,
     TypeHandler,
     filters,
 )
@@ -46,18 +45,16 @@ from core import admins, banner, canvas, captcha, capture, cover, downloader, gi
 from core import music, reaction, settings, stats, tts, userinfo, userindex
 from core import pool
 from core import facebook
-from core import anh18, war
+from core import war
 from core import emoji as emoji_uid
 from core import premium
 from core import utils
-from core import baotri, daily, qc
+from core import baotri, qc
 from core import donate
 from core import social, console
 from core import selfmsg
 from core import translate as dich
 from core import buttons as B
-from core import sleep as night
-from core import stars
 from core.text import esc, extract_url, file_size, human_duration, human_int, now_vn, uptime_str
 
 console.setup(logging.INFO)          # giao diện console màu: banner, log, sự kiện tải
@@ -776,8 +773,7 @@ def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
               B.btn("Info kênh", cb="p_tools", style=B.BLUE, icon="🔎")),
         B.row(B.btn("Banner", cb="p_banner", style=B.BLUE, icon="🖼"),
               B.btn("ID", cb="p_id", style=B.BLUE, icon="🆔")),
-        B.row(B.btn("Cover nhạc", cb="p_cover", style=B.GREEN, icon="💿"),
-              B.btn("VIP · Lượt", cb="p_stars", style=B.GREEN, icon="🎟")),
+        B.row(B.btn("Cover nhạc", cb="p_cover", style=B.GREEN, icon="💿")),
         B.row(B.btn("War / Spam", cb="p_war", style=B.RED, icon="⚔")),
         B.row(B.btn("Dịch", cb="p_dich", style=B.GREEN, icon="🧭"),
               B.btn("Ủng hộ", cb="p_donate", style=B.GREEN, icon="💝")),
@@ -816,9 +812,8 @@ def dashboard(name: str) -> str:
         f"🏷 <b>Tên + bìa nhạc</b> — <code>/cover</code> <i>(reply bài vừa tải)</i>\n"
         f"👤 <b>Facebook</b> — <code>/fb link</code> <i>(ID + avatar)</i>\n"
         f"🆔 <b>ID + tiểu sử</b> — <code>/id</code>\n"
-        f"🔒 <b>Ảnh 18+</b> — <code>/anh18</code> <i>(chat riêng)</i>\n"
         f"🌤 <b>Thời tiết</b> — <code>/thoitiet Hà Nội</code>\n"
-        f"⭐ <b>VIP</b> — <code>/stars</code> <i>(Telegram Stars)</i> · 📶 <code>/ping</code>\n"
+        f"📶 <code>/ping</code>\n"
         f"<code>╰ {line}</code>\n"
         f"⏱ <i>{uptime_str(START_TS)}</i> · 🕐 <i>{now_vn()}</i>\n"
         f"<i>Chi tiết: /help</i>"
@@ -854,22 +849,11 @@ HELP_TEXT = (
     "👤 <code>/id</code> — ID + username + <b>tiểu sử + avatar</b>\n"
     "🎞 <code>/js</code> — reply tin có emoji premium → file UID\n"
     "\n"
-    "▍<b>ẢNH 18+</b> <i>(chat riêng)</i>\n"
-    "🔒 <code>/anh18</code> — bảng chủ đề có nút bấm\n"
-    "🎨 <code>/mong</code> · <code>/girl</code> · <code>/bu</code>\n"
-    "🎨 <code>/gainhat</code> · <code>/japcosplay</code> · <code>/tw</code>\n"
-    "🎨 <code>/anime</code> · <code>/sagiri</code> · 🎬 <code>/vdgai</code>\n"
-    f"🎟 <i>Mỗi người {config.ANH18_DAILY} lượt/ngày · reset 00:00 giờ VN</i>\n"
-    "\n"
     "▍<b>WAR / SPAM</b> <i>(trong nhóm)</i>\n"
     "🔥 <code>/war @user 30</code> — war kèm câu chửi\n"
     "⚡ <code>/war @user 30 0.5</code> — chỉnh giãn cách (0.5s/tin)\n"
     "💬 <code>/spam @user 20 0.5</code> — spam tag\n"
     "✖️ <code>/stop</code> — dừng war/spam\n"
-    "\n"
-    "▍<b>VIP · STARS</b>\n"
-    "⭐ <code>/stars</code> — mua VIP bằng Telegram Stars\n"
-    "👑 <code>/vip</code> — xem hạn VIP còn lại\n"
     "\n"
     "▍<b>HỆ THỐNG</b>\n"
     "📶 <code>/ping</code> — kiểm tra độ trễ + tải máy\n"
@@ -1047,13 +1031,6 @@ async def panel_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=back_menu(),
         )
         return
-    if action == "anh18":
-        if not anh18_allowed(update):
-            await safe_answer(q, "Lệnh 18+ chỉ dùng trong chat riêng.", alert=True)
-            return
-        await safe_edit(q.message, anh18_panel_text(q.from_user.id),
-                        reply_markup=anh18_kb(ANH18_LAST.get(q.message.chat_id, "")))
-        return
     if action == "qc":
         if not qc.allowed(q.from_user.id):
             await safe_answer(q, "Chỉ admin bot dùng được.", alert=True)
@@ -1141,360 +1118,6 @@ async def panel_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if action == "donate":
         await donate.send_qr(context.bot, q.message.chat_id, q.from_user)
-        return
-    if action == "stars":
-        await safe_edit(q.message, stars.panel_text(q.from_user.id),
-                        parse_mode=ParseMode.HTML, reply_markup=stars.panel_kb())
-        return
-    if action == "sleep":
-        chat = update.effective_chat
-        if not await _is_chat_admin(update, context):
-            await safe_answer(q, "🔒 Mục này không dành cho bạn.", alert=True)
-            return
-        if chat.type == ChatType.PRIVATE:
-            await say(q.message,
-                "🌙 <b>GIỜ NGỦ CỦA NHÓM</b>\n"
-                "Lệnh này chạy <b>trong nhóm</b> (cần quyền quản trị):\n"
-                "<code>/sleep 23:00 06:00</code> — ngủ 23h → 6h sáng\n"
-                "<code>/sleep off</code> — tắt\n"
-                "<code>/sleep lock on|off</code> — khoá chat thật hay chỉ thông báo\n"
-                "<code>/sleep msg nội dung</code> — lời nhắn riêng\n\n"
-                "<i>Trong khung giờ đó bot khoá chat, hết giờ tự mở lại đúng quyền cũ.</i>",
-                reply_markup=back_menu(),
-            )
-            return
-        if not await _is_chat_admin(update, context):
-            await safe_answer(q, "Chỉ quản trị viên nhóm dùng được.", alert=True)
-            return
-        await safe_edit(q.message, sleep_text(chat.id, getattr(chat, "title", "") or ""),
-                        parse_mode=ParseMode.HTML, reply_markup=night.panel_kb(chat.id))
-        return
-# ================================================================= ẢNH 18+ (/anh18)
-ANH18_LAST: dict[int, str] = {}
-ANH18_ALIAS: dict[str, str] = {k: k for k in anh18.ORDER}
-ANH18_ALIAS.update({
-    "ass": "mong", "butt": "mong", "gai": "girl", "sex": "girl",
-    "jap": "gainhat", "nhat": "gainhat", "cosplay": "japcosplay",
-    "china": "tw", "tau": "tw", "khua": "tw", "vdgai": "gainhat",
-})
-
-
-def anh18_kb(active: str = "") -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    row: list[InlineKeyboardButton] = []
-    for k in anh18.ORDER:
-        c = anh18.CATS[k]
-        row.append(B.btn(c["btn"], cb=f"ah:c:{k}",
-                         style=B.GREEN if k == active else B.BLUE,
-                         icon="✅" if k == active else c["emoji"]))
-        if len(row) == 3:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    rows.append(B.row(
-        B.btn("Video", cb="ah:v", style=B.RED, icon="🎬"),
-        B.btn("Thêm ảnh", cb="ah:m", style=B.GREEN, icon="🔄"),
-    ))
-    rows.append(B.row(
-        B.btn("Kho ảnh", cb="ah:s", style=B.BLUE, icon="📊"),
-        B.btn("Đóng", cb="ah:x", style=B.RED, icon="❌"),
-    ))
-    return InlineKeyboardMarkup(rows)
-
-
-def anh18_limit(uid: int) -> int:
-    """Hạn mức /anh18 mỗi ngày: cơ bản + thưởng VIP."""
-    return config.ANH18_DAILY + stars.bonus(uid)
-
-
-def anh18_left(uid: int) -> int:
-    """Số lượt còn lại hôm nay. -1 = không giới hạn (admin bot)."""
-    if admins.is_admin(uid):
-        return -1
-    return daily.remaining(f"anh18:{uid}", anh18_limit(uid))
-
-
-def anh18_take(uid: int) -> tuple[bool, int]:
-    """Trừ 1 lượt của hôm nay. Trả (được_phép, còn_lại)."""
-    if admins.is_admin(uid):
-        return True, -1
-    return daily.take(f"anh18:{uid}", anh18_limit(uid))
-
-
-def anh18_give_back(uid: int) -> None:
-    """Lấy ảnh/video thất bại -> trả lại lượt."""
-    if uid and not admins.is_admin(uid):
-        daily.give_back(f"anh18:{uid}")
-
-
-def anh18_quota_text(uid: int) -> str:
-    left = anh18_left(uid)
-    if left < 0:
-        return "🎟 Lượt hôm nay: <b>không giới hạn</b> <i>(admin)</i>"
-    tag = " 👑 VIP" if stars.is_vip(uid) else ""
-    return f"🎟 Lượt hôm nay còn <b>{left}/{anh18_limit(uid)}</b>{tag} · reset 00:00"
-
-
-def anh18_out_text(uid: int) -> str:
-    return (
-        "🎟 <b>HẾT LƯỢT HÔM NAY</b>\n"
-        f"Hạn mức của bạn: <b>{anh18_limit(uid)}</b> lượt/ngày.\n"
-        "Lượt tự reset lúc <b>00:00 giờ VN</b>.\n"
-        "<i>Quay lại ngày mai, hoặc mua VIP bằng <code>/stars</code> để có 20 lượt/ngày.</i>"
-    )
-
-
-def anh18_panel_text(uid: int = 0) -> str:
-    total = sum(anh18.count(k) for k in anh18.ORDER)
-    return (
-        "🔒 <b>ẢNH 18+ THEO CHỦ ĐỀ</b>\n"
-        "<i>Bấm nút để lấy ảnh — mỗi chủ đề một kho riêng, tự lọc trùng.</i>\n"
-        "━━━━━━━━━━━━━━━\n"
-        "📸 Mông · Girl · Bú\n"
-        "📸 Gái Nhật · Cosplay · Tài Khựa\n"
-        "📸 Anime · Sagiri\n"
-        "🎬 Video — clip gái thật (ngắn)\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"📊 Kho hiện có <b>{total}</b> ảnh\n"
-        f"{anh18_quota_text(uid)}\n"
-        "⏳ Lần đầu mỗi chủ đề mất ~10–20s để tìm đủ ảnh.\n"
-        "🔁 Bấm <b>Thêm ảnh</b> để lấy tiếp 10 ảnh khác.\n"
-        "<i>Ảnh tự tìm từ nguồn công khai — bot không vẽ, không tạo ảnh.</i>"
-    )
-
-
-def anh18_allowed(update: Update) -> bool:
-    chat = update.effective_chat
-    if chat is None:
-        return False
-    if chat.type == ChatType.PRIVATE:
-        return True
-    uid = update.effective_user.id if update.effective_user else 0
-    return bool(config.ANH18_IN_GROUP or admins.is_admin(uid) or stars.is_vip(uid))
-
-
-def _key_of(raw: str) -> str:
-    k = (raw or "").strip().lower()
-    return ANH18_ALIAS.get(k, k if k in anh18.CATS else "")
-
-
-async def send_anh18(context: ContextTypes.DEFAULT_TYPE, chat_id: int, key: str,
-                     panel=None, note: str = "", uid: int = 0) -> int:
-    """Gửi 1 album ảnh của chủ đề `key` + bàn phím chủ đề."""
-    k = _key_of(key) or "girl"
-    label = anh18.cat_label(k)
-    if panel is not None:
-        try:
-            await safe_edit(panel, f"🔍 Đang tìm ảnh <b>{esc(label)}</b>…")
-        except Exception:  # noqa: BLE001
-            pass
-    paths = await anh18.pick(k, max(1, min(config.ANH18_BATCH, 10)))
-
-    blobs: list[bytes] = []
-    for p in paths:
-        try:
-            blobs.append(Path(p).read_bytes())
-        except Exception:  # noqa: BLE001
-            continue
-
-    cap = premium.ensure(
-        f"🔞 <b>{esc(label.upper())}</b> 🔥 · <i>{len(blobs)} ảnh</i>{note}\n"
-        f"💎 <i>Bấm chủ đề khác, hoặc Thêm ảnh để lấy tiếp.</i>"
-    )
-    media: list[InputMediaPhoto] = []
-    for i, raw in enumerate(blobs):
-        if i == 0:
-            media.append(InputMediaPhoto(io.BytesIO(raw), caption=cap,
-                                         parse_mode=ParseMode.HTML))
-        else:
-            media.append(InputMediaPhoto(io.BytesIO(raw)))
-
-    sent = 0
-    if media:
-        try:
-            # Telegram không cho gắn bàn phím vào album -> gửi album trước,
-            # bàn phím nằm ở tin bảng điều khiển (hoặc tin riêng nếu không có).
-            await context.bot.send_media_group(
-                chat_id=chat_id, media=media,
-                read_timeout=90, write_timeout=120,
-            )
-            sent = len(media)
-        except Exception as e:  # noqa: BLE001
-            log.info("album lỗi (%s) — gửi lẻ", str(e)[:80])
-            for raw in blobs:
-                try:
-                    await context.bot.send_photo(chat_id, photo=io.BytesIO(raw), read_timeout=60)
-                    sent += 1
-                except Exception:  # noqa: BLE001
-                    continue
-
-    if sent:
-        stats.bump("anh18")
-        ANH18_LAST[chat_id] = k
-        if panel is not None:
-            try:
-                await safe_edit(panel, anh18_panel_text(uid), reply_markup=anh18_kb(k))
-            except Exception:  # noqa: BLE001
-                pass
-        else:
-            try:
-                await context.bot.send_message(
-                    chat_id, premium.ensure(anh18_panel_text(uid)), parse_mode=ParseMode.HTML,
-                    reply_markup=anh18_kb(k), disable_web_page_preview=True,
-                )
-            except Exception:  # noqa: BLE001
-                pass
-    elif panel is not None:
-        try:
-            await safe_edit(panel, "❌ Chưa lấy được ảnh (nguồn đang bận). Thử lại sau ít phút.",
-                            reply_markup=anh18_kb(k))
-        except Exception:  # noqa: BLE001
-            pass
-    return sent
-
-
-async def send_vdgai(context: ContextTypes.DEFAULT_TYPE, chat_id: int, key: str,
-                     panel=None, uid: int = 0) -> int:
-    """Gửi 1–2 clip ngắn của chủ đề (mp4 tải từ nguồn công khai)."""
-    k = _key_of(key) or "gainhat"
-    label = anh18.cat_label(k)
-    if panel is not None:
-        try:
-            await safe_edit(panel, "🎬 Đang tải video… (có thể mất ~15s)")
-        except Exception:  # noqa: BLE001
-            pass
-    clips = await anh18.take_videos(k, 2, max_mb=24)
-    sent = 0
-    for i, raw in enumerate(clips):
-        try:
-            await context.bot.send_video(
-                chat_id,
-                video=InputFile(io.BytesIO(raw), filename=f"{k}{i + 1}.mp4"),
-                caption=premium.ensure(f"🎬 <b>{esc(label.upper())}</b> · video {i + 1}/{len(clips)}"),
-                parse_mode=ParseMode.HTML,
-                supports_streaming=True,
-                read_timeout=120, write_timeout=180,
-            )
-            sent += 1
-        except Exception as e:  # noqa: BLE001
-            log.info("gửi video lỗi: %s", str(e)[:80])
-    if sent:
-        stats.bump("anh18")
-        ANH18_LAST[chat_id] = k
-    if panel is not None:
-        hint = "" if sent else "❌ Chưa lấy được video (nguồn đang bận). Thử lại sau."
-        try:
-            await safe_edit(panel, (hint + "\n\n" if hint else "") + anh18_panel_text(uid),
-                            reply_markup=anh18_kb(k))
-        except Exception:  # noqa: BLE001
-            pass
-    return sent
-
-
-async def cmd_anh18(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not anh18_allowed(update):
-        await reply_html(update, "🔒 Lệnh 18+ chỉ dùng trong chat riêng.")
-        return
-    chat_id = update.effective_chat.id
-    uid = update.effective_user.id if update.effective_user else chat_id
-    raw = (update.effective_message.text or "").split()
-    cmd = raw[0][1:].split("@")[0].lower() if raw else "anh18"
-    args = [a.lower() for a in (context.args or [])]
-
-    key = ""
-    if args:
-        key = _key_of(args[0])
-    if not key:
-        key = _key_of(cmd)
-
-    # Không có chủ đề -> chỉ mở bảng, KHÔNG tính lượt
-    if not key:
-        await reply_html(update, anh18_panel_text(uid),
-                         reply_markup=anh18_kb(ANH18_LAST.get(chat_id, "")))
-        return
-
-    ok, _left = anh18_take(uid)
-    if not ok:
-        await reply_html(update, anh18_out_text(uid))
-        return
-
-    if args and args[0] in ("video", "vdgai"):
-        panel = await reply_html(update, "🎬 Đang chuẩn bị…")
-        sent = await send_vdgai(context, chat_id, key, panel, uid)
-    else:
-        panel = await reply_html(update, "🔍 Đang chuẩn bị kho ảnh…")
-        sent = await send_anh18(context, chat_id, key, panel, uid=uid)
-    if not sent:
-        anh18_give_back(uid)
-        try:
-            await update.effective_message.reply_text("↩️ Lượt này không bị trừ (nguồn đang bận).")
-        except Exception:  # noqa: BLE001
-            pass
-
-
-async def cmd_vdgai(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not anh18_allowed(update):
-        await reply_html(update, "🔒 Lệnh 18+ chỉ dùng trong chat riêng.")
-        return
-    chat_id = update.effective_chat.id
-    uid = update.effective_user.id if update.effective_user else chat_id
-    key = _key_of((context.args or [ANH18_LAST.get(chat_id, "gainhat")])[0]) or "gainhat"
-
-    ok, _left = anh18_take(uid)
-    if not ok:
-        await reply_html(update, anh18_out_text(uid))
-        return
-    panel = await reply_html(update, "🎬 Đang chuẩn bị…")
-    sent = await send_vdgai(context, chat_id, key, panel, uid)
-    if not sent:
-        anh18_give_back(uid)
-
-
-async def cb_anh18(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await safe_answer(q)
-    if not anh18_allowed(update):
-        await safe_answer(q, "Lệnh 18+ chỉ dùng trong chat riêng.", alert=True)
-        return
-    chat_id = update.effective_chat.id
-    uid = q.from_user.id
-    data = q.data or ""
-    panel = q.message
-
-    if data == "ah:x":
-        try:
-            await panel.delete()
-        except Exception:  # noqa: BLE001
-            await safe_edit(panel, "Đã đóng.")
-        return
-    if data == "ah:s":
-        rows = "\n".join(
-            f"{anh18.CATS[s['key']]['btn']} — <b>{s['count']}</b>/{s['target']} ảnh"
-            for s in anh18.pool_status()
-        )
-        await safe_edit(panel,
-                        "📊 <b>KHO ẢNH</b>\n" + rows + "\n" + anh18_quota_text(uid) +
-                        "\n\n<i>Kho tự đầy dần khi bạn bấm từng chủ đề.</i>",
-                        reply_markup=anh18_kb(ANH18_LAST.get(chat_id, "")))
-        return
-
-    if data == "ah:v" or data == "ah:m" or data.startswith("ah:c:"):
-        ok, _left = anh18_take(uid)
-        if not ok:
-            await safe_edit(panel, anh18_out_text(uid),
-                            reply_markup=anh18_kb(ANH18_LAST.get(chat_id, "")))
-            return
-        if data == "ah:v":
-            sent = await send_vdgai(context, chat_id,
-                                    ANH18_LAST.get(chat_id, "gainhat"), panel, uid)
-        elif data == "ah:m":
-            sent = await send_anh18(context, chat_id,
-                                    ANH18_LAST.get(chat_id, "girl"), panel, uid=uid)
-        else:
-            sent = await send_anh18(context, chat_id, data[5:], panel, uid=uid)
-        if not sent:
-            anh18_give_back(uid)
         return
 
 
@@ -4113,13 +3736,9 @@ async def post_init(app: Application):
         BotCommand("sticker", "Ảnh thành sticker"),
         BotCommand("getid", "Xem User ID / Chat ID"),
         BotCommand("js", "Lấy UID emoji premium"),
-# [ĐÃ TẮT]         BotCommand("anh18", "Ảnh 18+ theo chủ đề (nút bấm)"),
-# [ĐÃ TẮT]         BotCommand("vdgai", "Video ngắn 18+"),
         BotCommand("cover", "Đổi tên + ảnh bìa bài hát"),
         BotCommand("fb", "Facebook: lấy ID + avatar"),
         BotCommand("ping", "Kiểm tra độ trễ"),
-        BotCommand("stars", "Mua lượt VIP (Telegram Stars)"),
-        BotCommand("vip", "Xem hạn VIP"),
     ]
     # Menu mặc định: KHÔNG có lệnh admin
     try:
@@ -4143,16 +3762,12 @@ async def post_init(app: Application):
         BotCommand("qcstop", "Dừng rải quảng cáo"),
         BotCommand("baotri", "Bảo trì bot / từng lệnh"),
         BotCommand("status", "Trạng thái hệ thống"),
-# [ĐÃ TẮT]         BotCommand("sleep", "Giờ ngủ của nhóm"),
     ]
     for aid in admins.all_ids():
         try:
             await app.bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(chat_id=aid))
         except Exception:  # noqa: BLE001
             pass
-    # job kiểm tra giờ ngủ mỗi phút (bật/tắt theo khung giờ từng nhóm)
-    if app.job_queue:
-        app.job_queue.run_repeating(night.tick, interval=60, first=25)
     asyncio.create_task(gifpool.warmup())
     me = await app.bot.get_me()
     health.set_bot(me.username or "")
@@ -4234,144 +3849,6 @@ async def _download_photo(context, msg) -> bytes | None:
         return None
 
 
-# ================================================================= giờ ngủ
-def sleep_text(chat_id: int, chat_title: str = "") -> str:
-    return night.panel_text(chat_id, chat_title)
-
-
-async def cmd_sleep(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/sleep — admin nhóm tự đặt giờ ngủ."""
-    chat = update.effective_chat
-    msg = update.effective_message
-    if not await _is_chat_admin(update, context):
-        await reply_html(update, "🔒 Lệnh này không dành cho bạn.")
-        return
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        await reply_html(
-            update,
-            "🌙 <b>GIỜ NGỦ</b>\n"
-            "Lệnh chạy <b>trong nhóm</b> (cần quyền quản trị).\n"
-            "<code>/sleep 23:00 06:00</code> — ngủ 23h → 6h sáng\n"
-            "<code>/sleep off</code> · <code>/sleep lock on|off</code>\n"
-            "<i>Bot cần quyền “Hạn chế thành viên”.</i>",
-        )
-        return
-
-    args = list(context.args or [])
-    a0 = (args[0] or "").strip().lower() if args else ""
-    c = night.cfg(chat.id)
-    title = getattr(chat, "title", "") or ""
-
-    if not args:
-        await safe_edit(msg, sleep_text(chat.id, title), parse_mode=ParseMode.HTML,
-                        reply_markup=night.panel_kb(chat.id))
-        return
-
-    if a0 in ("off", "tat", "tắt"):
-        c["on"] = 0
-        night.save()
-        if c.get("asleep"):
-            await night.open_chat(context.bot, chat.id, title)
-        await reply_html(update, "⛔ Đã <b>TẮT</b> giờ ngủ của nhóm.")
-        return
-
-    if a0 == "lock":
-        val = (args[1] if len(args) > 1 else "").lower()
-        if val not in ("on", "off", "1", "0"):
-            await reply_html(update, "Cú pháp: <code>/sleep lock on</code> hoặc <code>/sleep lock off</code>")
-            return
-        c["lock"] = 1 if val in ("on", "1") else 0
-        night.save()
-        await reply_html(update, "🔒 Kiểu: <b>khoá chat thật</b>" if c["lock"]
-                         else "📣 Kiểu: <b>chỉ thông báo</b> (không khoá chat)")
-        return
-
-    if a0 in ("msg", "noidung", "nội dung"):
-        body = " ".join(args[1:]).strip()
-        c["msg"] = body[:300]
-        night.save()
-        await reply_html(update, "✅ Đã lưu lời nhắn giờ ngủ." if body
-                         else "♻️ Đã về lời nhắn mặc định.")
-        return
-
-    if a0 in ("now", "thu", "thử"):
-        ok = await night.close_chat(context.bot, chat.id, title)
-        await reply_html(update, "🌙 Đã khoá thử." if ok
-                         else "⚠️ Không khoá được — bot thiếu quyền <b>Hạn chế thành viên</b>.")
-        return
-
-    if a0 in ("wake", "mo", "mở"):
-        ok = await night.open_chat(context.bot, chat.id, title)
-        await reply_html(update, "☀️ Đã mở lại." if ok
-                         else "⚠️ Không mở được — kiểm tra quyền của bot.")
-        return
-
-    raw = " ".join(args).replace("–", "-").replace("→", "-").replace(">", "-")
-    parts = [p for p in re.split(r"[\s\-]+", raw) if p]
-    if len(parts) >= 2:
-        start, end = night.parse_hm(parts[0]), night.parse_hm(parts[1])
-        if start is None or end is None or start == end:
-            await reply_html(update, "⏰ Giờ không hợp lệ. Ví dụ: <code>/sleep 23:00 06:00</code>")
-            return
-        c.update({"on": 1, "start": night.hm(start), "end": night.hm(end)})
-        night.save()
-        await safe_edit(
-            msg,
-            f"✅ <b>ĐÃ ĐẶT GIỜ NGỦ</b>\n"
-            f"├ Khung giờ: <b>{night.hm(start)} → {night.hm(end)}</b>\n"
-            f"├ Kiểu: <b>{'khoá chat' if c.get('lock') else 'chỉ thông báo'}</b>\n"
-            f"└ {night.until_text(start, end)}\n\n"
-            + sleep_text(chat.id, title),
-            parse_mode=ParseMode.HTML, reply_markup=night.panel_kb(chat.id),
-        )
-        return
-
-    await safe_edit(msg, sleep_text(chat.id, title), parse_mode=ParseMode.HTML,
-                    reply_markup=night.panel_kb(chat.id))
-
-
-async def cb_sleep(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    act = (q.data or "")[3:]
-    chat = update.effective_chat
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        await safe_answer(q, "Chỉ dùng trong nhóm.", alert=True)
-        return
-    if not await _is_chat_admin(update, context):
-        await safe_answer(q, "Chỉ quản trị viên nhóm dùng được.", alert=True)
-        return
-    c = night.cfg(chat.id)
-    title = getattr(chat, "title", "") or ""
-
-    if act == "toggle":
-        c["on"] = 0 if c.get("on") else 1
-        night.save()
-        if not c["on"] and c.get("asleep"):
-            await night.open_chat(context.bot, chat.id, title)
-        await safe_answer(q, "Đã BẬT" if c["on"] else "Đã TẮT")
-    elif act == "lock":
-        c["lock"] = 0 if c.get("lock") else 1
-        night.save()
-        await safe_answer(q, "Khoá chat: BẬT" if c["lock"] else "Khoá chat: TẮT")
-    elif act == "wake":
-        ok = await night.open_chat(context.bot, chat.id, title)
-        await safe_answer(q, "Đã mở lại nhóm ☀️" if ok else "Không mở được (thiếu quyền?)", alert=True)
-    elif act == "sleepnow":
-        ok = await night.close_chat(context.bot, chat.id, title)
-        await safe_answer(q, "Đã khoá 🌙" if ok else "Không khoá được (thiếu quyền?)", alert=True)
-    elif act == "off":
-        c["on"] = 0
-        night.save()
-        if c.get("asleep"):
-            await night.open_chat(context.bot, chat.id, title)
-        await safe_answer(q, "Đã tắt giờ ngủ")
-    else:
-        await safe_answer(q)
-
-    await safe_edit(q.message, sleep_text(chat.id, title), parse_mode=ParseMode.HTML,
-                    reply_markup=night.panel_kb(chat.id))
-
-
 def build_app(base_url: str | None = None) -> Application:
     """Dựng Application + đăng ký toàn bộ handler (tách ra để test được装配 thật).
 
@@ -4422,9 +3899,6 @@ def build_app(base_url: str | None = None) -> Application:
     reg(["getid", "id"], cmd_getid)
     reg("sticker", cmd_sticker)
     reg(["js", "getemoji", "emojiuid"], cmd_js)
-# [ĐÃ TẮT]     reg(["anh18", "18", "anhsex"], cmd_anh18)
-    reg("vdgai", cmd_vdgai)
-# [ĐÃ TẮT]     reg(["mong", "girl", "bu", "gainhat", "japcosplay", "tw", "anime", "sagiri"], cmd_anh18)
     reg("war", cmd_war)
     reg("spam", cmd_spam)
     reg("stop", cmd_stop)
@@ -4433,10 +3907,6 @@ def build_app(base_url: str | None = None) -> Application:
     reg("qcapi", qc.cmd_qcapi)
     reg(["baotri", "maintenance"], cmd_baotri)
 
-    # ---------------- giờ ngủ · Stars
-# [ĐÃ TẮT]     reg(["sleep", "gingu"], cmd_sleep)
-    reg(["stars", "muavip"], stars.cmd_stars)
-    reg(["vip"], stars.cmd_vip)
 
     # ---------------- panel admin
     reg(["panel", "admin"], cmd_panel)
@@ -4456,16 +3926,10 @@ def build_app(base_url: str | None = None) -> Application:
     app.add_handler(CallbackQueryHandler(cb_tiktok_button, pattern=r"^tk:"))
     app.add_handler(CallbackQueryHandler(cb_voice, pattern=r"^vc:"))
     app.add_handler(CallbackQueryHandler(cb_id_pick, pattern=r"^idp:"))
-    app.add_handler(CallbackQueryHandler(cb_anh18, pattern=r"^ah:"))
     app.add_handler(CallbackQueryHandler(qc.on_callback, pattern=r"^qc:"))
     app.add_handler(CallbackQueryHandler(donate.cb_donate, pattern=r"^dn:"))
-    app.add_handler(CallbackQueryHandler(cb_sleep, pattern=r"^sl:"))
-    app.add_handler(CallbackQueryHandler(stars.cb_stars, pattern=r"^st:"))
     app.add_handler(CallbackQueryHandler(dich.cb_translate, pattern=r"^tr:"))
 
-    # ---------------- Telegram Stars (thanh toán trong app)
-    app.add_handler(PreCheckoutQueryHandler(stars.precheckout))
-    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, stars.on_paid))
 
     # ---------------- message
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
