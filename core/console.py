@@ -829,18 +829,22 @@ def _emit(line: str) -> None:
 
 def ok(msg: str) -> None:
     _emit(f" {style(_chars()['check'], PALETTE['green'], bold=True)} {msg}")
+    _mirror("✔", msg)
 
 
 def info(msg: str) -> None:
     _emit(f" {style(_chars()['dot'], PALETTE['cyan'])} {msg}")
+    _mirror("•", msg)
 
 
 def warn(msg: str) -> None:
     _emit(f" {style(_chars()['warn'], PALETTE['amber'], bold=True)} {msg}")
+    _mirror("⚠", msg)
 
 
 def err(msg: str) -> None:
     _emit(f" {style(_chars()['cross'], PALETTE['red'], bold=True)} {msg}")
+    _mirror("✖", msg)
 
 
 @contextmanager
@@ -963,6 +967,8 @@ def setup(level: int = logging.INFO) -> None:
     force_windows_utf8()
     root = logging.getLogger()
     for h in list(root.handlers):
+        if getattr(h, "name", "") == "tglog":   # giữ cầu nối Telegram
+            continue
         root.removeHandler(h)
     handler = logging.StreamHandler(stream=sys.stdout)
     handler.setFormatter(Formatter())
@@ -986,3 +992,227 @@ def clear() -> None:
         _ = cols
     except Exception:  # noqa: BLE001
         pass
+
+
+# ==================================================================
+#  CẦU NỐI TELEGRAM: đẩy log + thông báo ra chat admin
+# ==================================================================
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_TG: dict = {
+    "bot": None, "chats": [], "q": None, "task": None, "handler": None,
+    "interval": 2.0, "max_chars": 3500, "running": False, "dropped": 0,
+    "skip": ("telegram", "httpx", "httpcore", "urllib3", "aiohttp", "asyncio"),
+}
+_MAXQ = 400
+
+
+def ansi_strip(text: str) -> str:
+    """Bỏ mã màu ANSI để gửi lên Telegram cho sạch."""
+    return _ANSI_RE.sub("", "" if text is None else str(text))
+
+
+def _tg_push(text: str) -> None:
+    q = _TG.get("q")
+    if q is None or not _TG.get("chats") or not _TG.get("running"):
+        return
+    try:
+        if q.qsize() >= _MAXQ:
+            _TG["dropped"] = int(_TG.get("dropped", 0)) + 1
+            return
+        q.put_nowait(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _mirror(icon: str, msg: str) -> None:
+    """Đẩy dòng console (ok/warn/err/info) sang Telegram."""
+    try:
+        _tg_push(f"{time.strftime('%H:%M:%S')} {icon} {ansi_strip(msg)}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def tg(text: str) -> None:
+    """Gửi 1 dòng bất kỳ lên chat admin (chờ trong hàng đợi, không chặn)."""
+    _tg_push(ansi_strip(text))
+
+
+class TelegramHandler(logging.Handler):
+    """Handler đẩy mọi log record sang Telegram (chỉ để trong hàng đợi)."""
+
+    def __init__(self, level: int = logging.INFO) -> None:
+        super().__init__(level)
+        self.name = "tglog"
+
+    def emit(self, record: logging.LogRecord) -> None:  # noqa: D102
+        try:
+            if record.name.split(".")[0] in _TG["skip"]:
+                return
+            _tg_push(ansi_strip(self.format(record)))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _tg_send(text: str) -> None:
+    import html as _html
+
+    body = f"<pre>{_html.escape(text)}</pre>"
+    bot = _TG.get("bot")
+    if bot is None:
+        return
+    for chat in list(_TG.get("chats") or []):
+        try:
+            await bot.send_message(chat_id=chat, text=body, parse_mode="HTML",
+                                   disable_notification=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _tg_worker() -> None:
+    import asyncio as _aio
+    import queue as _q
+
+    while _TG.get("running"):
+        try:
+            await _aio.sleep(float(_TG.get("interval") or 2.0))
+            if not _TG.get("chats"):
+                continue
+            maxc = int(_TG.get("max_chars") or 3500)
+            buf: list[str] = []
+            size = 0
+            while True:
+                try:
+                    item = _TG["q"].get_nowait()
+                except _q.Empty:
+                    break
+                except Exception:  # noqa: BLE001
+                    break
+                buf.append(item)
+                size += len(item) + 1
+                if size >= maxc:
+                    break
+            if not buf:
+                continue
+            text = "\n".join(buf)
+            if _TG.get("dropped"):
+                text += f"\n… (+{_TG['dropped']} dòng bị bỏ do quá tải)"
+                _TG["dropped"] = 0
+            await _tg_send(text[:3900])
+        except _aio.CancelledError:
+            return
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def attach_telegram(bot, chat_ids, *, level: int = logging.INFO,
+                    interval: float = 2.0, max_chars: int = 3500) -> bool:
+    """Bật đẩy log + thông báo ra các chat admin. Gọi trong post_init (async)."""
+    import asyncio as _aio
+    import queue as _q
+
+    detach_telegram()
+    ids: list[int] = []
+    for c in chat_ids or []:
+        try:
+            v = int(c)
+        except Exception:  # noqa: BLE001
+            continue
+        if v and v not in ids:
+            ids.append(v)
+    if not ids or bot is None:
+        return False
+    _TG.update(bot=bot, chats=ids, q=_q.Queue(), interval=interval,
+               max_chars=max_chars, running=True, dropped=0)
+    h = TelegramHandler(level)
+    h.setFormatter(Formatter())
+    logging.getLogger().addHandler(h)
+    _TG["handler"] = h
+    try:
+        loop = _aio.get_running_loop()
+        _TG["task"] = loop.create_task(_tg_worker())
+    except RuntimeError:
+        _TG["task"] = None
+    return True
+
+
+def detach_telegram() -> None:
+    """Tắt cầu nối Telegram."""
+    _TG["running"] = False
+    t = _TG.get("task")
+    if t is not None:
+        try:
+            t.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+    _TG["task"] = None
+    h = _TG.get("handler")
+    if h is not None:
+        try:
+            logging.getLogger().removeHandler(h)
+        except Exception:  # noqa: BLE001
+            pass
+    _TG["handler"] = None
+    _TG["bot"] = None
+    _TG["chats"] = []
+    _TG["q"] = None
+
+
+# ==================================================================
+#  DẤU VẾT LỆNH: mỗi lệnh / nút bấm hiện lên chat admin như nhật ký
+# ==================================================================
+
+TRACE_ON = True
+_TRACE_ICON = "┌─▶"
+_TRACE_END = "└─"
+
+
+def _trace_ts() -> str:
+    import time as _t
+    return _t.strftime("%H:%M:%S")
+
+
+def trace_begin(name: str, who: str = "", args: str = ""):
+    """Ghi lúc bắt đầu xử lý 1 lệnh. Trả về mốc thời gian để tính thời lượng."""
+    import time as _t
+
+    t0 = _t.monotonic()
+    if not TRACE_ON:
+        return t0
+    tag = f"/{name}" if not str(name).startswith("#") else str(name)[1:]
+    line = f"{_TRACE_ICON} {tag}  ·  {who or '?'}  ·  {_trace_ts()}"
+    extra = " ".join(str(args or "").split())
+    if extra:
+        line += f"\n│    ↳ {extra[:160]}"
+    _tg_push(ansi_strip(line))
+    return t0
+
+
+def trace_end(name: str, t0=None, err: str | None = None) -> None:
+    """Ghi lúc xử lý xong (kèm thời lượng) hoặc lỗi."""
+    import time as _t
+
+    if not TRACE_ON:
+        return
+    try:
+        dt = max(0.0, _t.monotonic() - float(t0))
+    except Exception:  # noqa: BLE001
+        dt = 0.0
+    tag = f"/{name}" if not str(name).startswith("#") else str(name)[1:]
+    if err:
+        line = f"{_TRACE_END}✖ {tag}  ·  {dt:.2f}s  ·  {str(err)[:180]}"
+    else:
+        line = f"{_TRACE_END}✔ {tag}  ·  {dt:.2f}s"
+    _tg_push(ansi_strip(line))
+
+
+def trace_step(text: str) -> None:
+    """Ghi 1 bước xử lý xen giữa trong lúc lệnh đang chạy."""
+    if not TRACE_ON:
+        return
+    for ln in str(text or "").splitlines() or [""]:
+        _tg_push(ansi_strip(f"│    • {ln[:200]}"))
+
+
+def telegram_active() -> bool:
+    return bool(_TG.get("running") and _TG.get("chats"))
