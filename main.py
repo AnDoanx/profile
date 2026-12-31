@@ -693,7 +693,6 @@ HELP_TEXT = (
     "📸 <code>/capwed link</code> — chụp ảnh website\n"
     "🌤 <code>/thoitiet thành phố</code> — thời tiết 3 ngày\n"
     "🧭 <code>/dich nội dung</code> — dịch ~80 ngôn ngữ (reply + dấu .)\n"
-    "🔗 <code>/short link</code> — rút gọn link\n"
     "🖼 <code>/sticker</code> — reply ảnh để tạo sticker\n"
     "👤 <code>/id</code> — ID + username + <b>tiểu sử + avatar</b>\n"
     "🎞 <code>/js</code> — reply tin có emoji premium → file UID\n"
@@ -2606,17 +2605,7 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await dich.cmd_translate(update, context)
 
 
-async def cmd_short(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    url = context.args[0] if context.args else extract_url(update.effective_message.text or "")
-    if not url:
-        await reply_html(update, "🔗 Cú pháp: <code>/short https://link-dài…</code>")
-        return
-    msg = await reply_html(update, "🔗 <i>Đang rút gọn…</i>")
-    out = await utils.shorten(url)
-    if not out:
-        await safe_edit(msg, "❌ Không rút gọn được link này.")
-        return
-    await safe_edit(msg, f"🔗 <code>{esc(out)}</code>", parse_mode=ParseMode.HTML)
+
 
 
 # ================================================================= id / sticker
@@ -3457,7 +3446,6 @@ async def post_init(app: Application):
         BotCommand("capwed", "Chụp ảnh website"),
         BotCommand("thoitiet", "Thời tiết 3 ngày (ảnh)"),
         BotCommand("dich", "Dịch ~80 ngôn ngữ"),
-        BotCommand("short", "Rút gọn link"),
         BotCommand("sticker", "Ảnh thành sticker"),
         BotCommand("getid", "Xem User ID / Chat ID"),
         BotCommand("js", "Lấy UID emoji premium"),
