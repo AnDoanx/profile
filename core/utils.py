@@ -130,18 +130,7 @@ async def translate(text: str, pair: str | None = None) -> tuple[str, str, str]:
     return "", src, tgt
 
 
-# ------------------------------------------------------------------ shorten
-async def shorten(url: str) -> str | None:
-    status, body, _ = await http.fetch(f"https://tinyurl.com/api-create.php?url={url}", timeout=15, retries=1)
-    if status == 200 and body:
-        out = body.decode("utf-8", errors="replace").strip()
-        if out.startswith("http"):
-            return out
-    data = await http.fetch_json("https://cleanuri.com/api/v1/shorten", method="POST",
-                                 data={"url": url}, timeout=15, retries=0)
-    if data and data.get("result_url"):
-        return data["result_url"]
-    return None
+
 
 
 # ------------------------------------------------------------------ ip info
