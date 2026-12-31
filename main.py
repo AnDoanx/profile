@@ -42,15 +42,14 @@ import config
 from config import BRAND, MAX_UPLOAD_MB, OWNER_NAME, TMP_DIR
 
 VERSION = "v21"
-from core import admins, banner, canvas, captcha, capture, cover, downloader, gifpool, health, http
+from core import admins, canvas, captcha, capture, cover, downloader, gifpool, health, http
 from core import music, reaction, settings, stats, tts, userinfo, userindex
 from core import pool
 from core import facebook
-from core import war
 from core import emoji as emoji_uid
 from core import premium
 from core import utils
-from core import baotri, qc
+from core import baotri
 from core import donate
 from core import social, console
 from core import selfmsg
@@ -66,7 +65,6 @@ COOLDOWN: dict[int, float] = {}
 USER_VOICE: dict[int, str] = {}
 CAP_STATE: dict[int, str] = {}      # user_id -> url đang chụp
 PENDING: dict[int, str] = {}        # user_id -> hành động chờ (thêm admin…)
-BANNER_STATE: dict[int, dict] = {}  # user_id -> {name, style, size, logo, msg_id}
 
 
 # ================================================================= helpers
@@ -521,66 +519,7 @@ async def cmd_captcha(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# ================================================================= banner theo tên
-BANNER_STYLES = ("Aurora", "Neon", "Sunset", "Sáng")
-
-
-def banner_state(uid: int) -> dict:
-    st = BANNER_STATE.get(uid)
-    if not st:
-        st = {"name": "", "style": 0, "size": "banner", "logo": False}
-        BANNER_STATE[uid] = st
-    return st
-
-
-def banner_caption(st: dict) -> str:
-    name = (st.get("name") or "—").upper()
-    return (
-        f"🎨 <b>BANNER: {esc(name)}</b>\n"
-        f"──────────────\n"
-        f"🖌 <b>Phong cách:</b> {BANNER_STYLES[int(st['style']) % len(BANNER_STYLES)]}\n"
-        f"📐 <b>Kích thước:</b> {banner.SIZE_LABEL.get(st['size'], st['size'])}\n"
-        f"🖼 <b>Logo:</b> {'ảnh đại diện của bạn' if st.get('logo') else 'chữ viết tắt tên'}\n"
-        f"──────────────\n"
-        f"👇 <i>Bấm bên dưới để đổi kiểu / kích thước, hoặc gõ <code>/banner Tên Mới</code>.</i>"
-    )
-
-
-def banner_kb(st: dict) -> InlineKeyboardMarkup:
-    cur = int(st["style"]) % len(BANNER_STYLES)
-    style_row = [
-        B.btn(name_, cb=f"bn_st_{i}",
-              style=B.GREEN if i == cur else B.BLUE,
-              icon="✅" if i == cur else "🎨")
-        for i, name_ in enumerate(BANNER_STYLES)
-    ]
-    size_row = [
-        B.btn(label, cb=f"bn_sz_{key}",
-              style=B.GREEN if st["size"] == key else B.BLUE,
-              icon="✅" if st["size"] == key else "📐")
-        for key, label in (("banner", "Ngang"), ("vuong", "Vuông"), ("story", "Story"))
-    ]
-    return B.kb([
-        style_row[:2], style_row[2:],
-        size_row,
-        [B.btn("Dùng avatar của tôi", cb="bn_logo",
-               style=B.GREEN if st.get("logo") else B.BLUE,
-               icon="✅" if st.get("logo") else "🖼")],
-        [B.btn("Menu", cb="p_home", style=B.BLUE, icon="⬅️")],
-    ])
-
-
-async def _banner_photo(context, st: dict, user, logo: bytes | None = None) -> io.BytesIO | None:
-    loop = asyncio.get_running_loop()
-    try:
-        return await loop.run_in_executor(
-            None, lambda: banner.render(st["name"], int(st["style"]), st["size"], logo)
-        )
-    except Exception as e:  # noqa: BLE001
-        log.info("render banner lỗi: %s", str(e)[:100])
-        return None
-
-
+# ================================================================= avatar người dùng
 async def _user_avatar(context, uid: int) -> bytes | None:
     try:
         photos = await context.bot.get_user_profile_photos(user_id=uid, limit=1)
@@ -590,92 +529,6 @@ async def _user_avatar(context, uid: int) -> bytes | None:
     except Exception as e:  # noqa: BLE001
         log.info("avatar cho banner lỗi: %s", str(e)[:80])
     return None
-
-
-async def send_banner(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                      st: dict, edit_msg=None) -> None:
-    """Render + gửi ảnh banner kèm bộ nút đổi kiểu.
-
-    Lần đầu: gửi ảnh mới. Bấm nút đổi kiểu: sửa luôn ảnh cũ (đỡ spam chat);
-    nếu Telegram không cho sửa thì gửi ảnh mới.
-    """
-    if not st.get("name"):
-        await reply_html(
-            update,
-            "🎨 <b>TẠO BANNER THEO TÊN</b>\n"
-            "Gõ: <code>/banner Khoa An</code>\n"
-            "<i>Hoặc gõ tên ngay sau khi bot hỏi.</i>",
-        )
-        return
-    user = update.effective_user
-    logo = await _user_avatar(context, user.id) if st.get("logo") else None
-    buf = await _banner_photo(context, st, user, logo)
-    if not buf:
-        await reply_html(update, "❌ Vẽ banner thất bại, thử lại nhé.")
-        return
-    stats.bump("banner")
-    cap = banner_caption(st)
-    kb = banner_kb(st)
-
-    if edit_msg is not None:
-        try:
-            await edit_msg.edit_media(
-                media=InputMediaPhoto(media=buf, caption=premium.ensure(cap),
-                                      parse_mode=ParseMode.HTML),
-                reply_markup=kb,
-            )
-            return
-        except Exception as e:  # noqa: BLE001
-            log.info("edit banner fail: %s", str(e)[:80])
-            # ảnh cũ đã bị đổi/không sửa được -> gửi ảnh mới
-    await _rich_send(update.effective_message.reply_photo, cap, "caption",
-                     photo=buf, parse_mode=ParseMode.HTML, reply_markup=kb)
-
-
-async def cmd_banner(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """ /banner <tên> — tạo ảnh bìa theo tên. """
-    st = banner_state(update.effective_user.id)
-    name = " ".join(context.args or []).strip()
-    if not name:
-        PENDING[update.effective_user.id] = "banner"
-        await reply_html(
-            update,
-            "🎨 <b>BANNER THEO TÊN</b>\n"
-            "Gửi <b>tên</b> bạn muốn in lên banner.\n"
-            "<i>Ví dụ: Khoa An · Miu Store · Nguyễn Văn A</i>\n\n"
-            "Gõ <code>huy</code> để bỏ.",
-        )
-        return
-    st["name"] = name[:banner.MAX_NAME]
-    await send_banner(update, context, st)
-
-
-async def cb_banner(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Nút đổi phong cách / kích thước / avatar / tạo lại."""
-    q = update.callback_query
-    uid = q.from_user.id
-    st = banner_state(uid)
-    action = (q.data or "")[3:]
-    await safe_answer(q, "Đang vẽ lại…")
-
-    if action.startswith("st_"):
-        st["style"] = int(action[3:] or 0) % len(BANNER_STYLES)
-    elif action.startswith("sz_"):
-        size = action[3:]
-        st["size"] = size if size in banner.SIZES else "banner"
-    elif action == "logo":
-        st["logo"] = not st.get("logo")
-    elif action == "again":
-        pass
-    elif action == "name":
-        PENDING[uid] = "banner"
-        await say(q.message, "✏️ Gửi tên mới cho banner nhé (gõ <code>huy</code> để bỏ).")
-        return
-
-    if not st.get("name"):
-        await say(q.message, "🎨 Gõ <code>/banner Tên Của Bạn</code> để bắt đầu.")
-        return
-    await send_banner(update, context, st, edit_msg=q.message)
 
 
 # ================================================================= tự thả reaction
@@ -772,10 +625,8 @@ def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
               B.btn("Chụp web", cb="p_cap", style=B.BLUE, icon="📸")),
         B.row(B.btn("Thời tiết", cb="p_weather", style=B.BLUE, icon="☀️"),
               B.btn("Info kênh", cb="p_tools", style=B.BLUE, icon="🔎")),
-        B.row(B.btn("Banner", cb="p_banner", style=B.BLUE, icon="🖼"),
-              B.btn("ID", cb="p_id", style=B.BLUE, icon="🆔")),
+        B.row(B.btn("ID", cb="p_id", style=B.BLUE, icon="🆔")),
         B.row(B.btn("Cover nhạc", cb="p_cover", style=B.GREEN, icon="💿")),
-        B.row(B.btn("War / Spam", cb="p_war", style=B.RED, icon="⚔")),
         B.row(B.btn("Dịch", cb="p_dich", style=B.GREEN, icon="🧭"),
               B.btn("Ủng hộ", cb="p_donate", style=B.GREEN, icon="💝")),
         B.row(B.btn("Dọn tệp tạm", cb="p_clean", style=B.RED, icon="🗑")),
@@ -783,8 +634,7 @@ def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
     ]
     if is_admin:
         rows.append(B.row(B.btn("Trạng thái", cb="p_status", style=B.GREEN, icon="📊")))
-        rows.append(B.row(B.btn("Quảng cáo", cb="p_qc", style=B.GREEN, icon="📢"),
-                          B.btn("Bảo trì", cb="p_bt", style=B.BLUE, icon="🔧")))
+        rows.append(B.row(B.btn("Bảo trì", cb="p_bt", style=B.BLUE, icon="🔧")))
         rows.append(B.row(B.btn("Bảng điều khiển", cb="a_panel", style=B.GREEN, icon="⚙️")))
     return B.kb(rows)
 
@@ -809,7 +659,6 @@ def dashboard(name: str) -> str:
         f"🧭 <b>Dịch</b> — reply tin + gõ <code>.</code> hoặc <code>/dich nội dung</code>\n"
         f"🔎 <b>Info kênh</b> — <code>/getinfo user</code>\n"
         f"📸 <b>Chụp web</b> — <code>/capwed link</code>\n"
-        f"🎨 <b>Banner</b> — <code>/banner Khoa An</code>\n"
         f"🏷 <b>Tên + bìa nhạc</b> — <code>/cover</code> <i>(reply bài vừa tải)</i>\n"
         f"👤 <b>Facebook</b> — <code>/fb link</code> <i>(ID + avatar)</i>\n"
         f"🆔 <b>ID + tiểu sử</b> — <code>/id</code>\n"
@@ -842,7 +691,6 @@ HELP_TEXT = (
     "🔊 <code>/voice</code> — đổi giọng đọc + tốc độ\n"
     "👤 <code>/fb link</code> — lấy ID + ảnh đại diện Facebook\n"
     "📸 <code>/capwed link</code> — chụp ảnh website\n"
-    "🎨 <code>/banner tên</code> — tạo banner theo tên (4 kiểu)\n"
     "🌤 <code>/thoitiet thành phố</code> — thời tiết 3 ngày\n"
     "🧭 <code>/dich nội dung</code> — dịch ~80 ngôn ngữ (reply + dấu .)\n"
     "🔗 <code>/short link</code> — rút gọn link\n"
@@ -850,17 +698,10 @@ HELP_TEXT = (
     "👤 <code>/id</code> — ID + username + <b>tiểu sử + avatar</b>\n"
     "🎞 <code>/js</code> — reply tin có emoji premium → file UID\n"
     "\n"
-    "▍<b>WAR / SPAM</b> <i>(trong nhóm)</i>\n"
-    "🔥 <code>/war @user 30</code> — war kèm câu chửi\n"
-    "⚡ <code>/war @user 30 0.5</code> — chỉnh giãn cách (0.5s/tin)\n"
-    "💬 <code>/spam @user 20 0.5</code> — spam tag\n"
-    "✖️ <code>/stop</code> — dừng war/spam\n"
-    "\n"
     "▍<b>HỆ THỐNG</b>\n"
     "📶 <code>/ping</code> — kiểm tra độ trễ + tải máy\n"
     "💖 <code>/donate</code> — ủng hộ tác giả\n"
     "🗑 <code>/cleanup</code> · 👑 <code>/panel</code> <i>(admin)</i>\n"
-    "📣 <code>/qc</code> <i>(admin — rải quảng cáo)</i>\n"
     "🛠 <code>/baotri</code> <i>(admin — bảo trì bot / lệnh)</i>\n"
     "🎞 <code>/gif on | off</code> <i>(admin — bật/tắt gif)</i>\n"
     "🛡 <code>/captcha on | off</code> <i>(admin — xác minh)</i>\n"
@@ -995,17 +836,6 @@ async def panel_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action in ("tools", "help"):
         await safe_edit(q.message, HELP_TEXT, reply_markup=back_menu())
         return
-    if action == "banner":
-        PENDING[q.from_user.id] = "banner"
-        await say(q.message,
-            "🎨 <b>BANNER THEO TÊN</b>\n"
-            "Gửi <b>tên</b> bạn muốn in lên banner.\n"
-            "<i>Ví dụ: Khoa An · Miu Store · Nguyễn Văn A</i>\n\n"
-            "Hoặc gõ nhanh: <code>/banner Khoa An</code>\n"
-            "Gõ <code>huy</code> để bỏ.",
-            reply_markup=back_menu(),
-        )
-        return
     if action == "id":
         await say(q.message,
             "🆔 <b>THÔNG TIN ID</b>\n"
@@ -1031,13 +861,6 @@ async def panel_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"<i>Thư mục tạm còn {utils.dir_size():.1f} MB</i>",
             reply_markup=back_menu(),
         )
-        return
-    if action == "qc":
-        if not qc.allowed(q.from_user.id):
-            await safe_answer(q, "Chỉ admin bot dùng được.", alert=True)
-            return
-        await safe_edit(q.message, qc.panel_text(q.from_user.id),
-                        reply_markup=qc.panel_kb(q.from_user.id))
         return
     if action == "bt":
         if not admins.is_admin(q.from_user.id):
@@ -1104,141 +927,9 @@ async def panel_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_edit(q.message, _cover_help(), parse_mode=ParseMode.HTML,
                         reply_markup=back_menu())
         return
-    if action == "war":
-        await say(q.message,
-            "🔥 <b>WAR / SPAM TAG</b> <i>(chỉ trong nhóm, admin nhóm hoặc admin bot)</i>\n"
-            "<code>/war @user 30</code> — war 30 lượt (mỗi lượt 1 câu chửi)\n"
-            "<code>/war 30</code> — reply tin người cần war\n"
-            "<code>/spam @user 20</code> — spam tag 20 lượt\n"
-            "<code>/stop</code> — dừng ngay\n"
-            "<code>/war @user 30 0.5</code> — 0.5s/tin (nhanh)\n"
-            f"<i>Tối đa {config.WAR_MAX} lượt/lần · giãn cách mặc định {config.WAR_INTERVAL:g}s, "
-            f"sàn {config.WAR_MIN_INTERVAL:g}s.</i>",
-            reply_markup=back_menu(),
-        )
-        return
     if action == "donate":
         await donate.send_qr(context.bot, q.message.chat_id, q.from_user)
         return
-
-
-# ================================================================= WAR / SPAM TAG
-async def _war_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    uid = update.effective_user.id if update.effective_user else 0
-    if admins.is_admin(uid):
-        return True
-    chat = update.effective_chat
-    if chat is None or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        return False
-    try:
-        m = await context.bot.get_chat_member(chat.id, uid)
-        return str(getattr(m, "status", "")).lower().endswith(("administrator", "creator"))
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _target_and_count(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                      default: int) -> tuple[str, int, float]:
-    """Đọc mục tiêu · số lượt · giãn cách.
-
-    Dùng được mọi kiểu:
-        /war @user 30          → 30 lượt, 1s
-        /war @user 30 0.5      → 30 lượt, 0.5s/lượt
-        /war 50 800ms          → 50 lượt, 0.8s
-        /spam @user 20 2s
-    """
-    args = list(context.args or [])
-    msg = update.effective_message
-    mention = ""
-    if msg is not None and msg.reply_to_message is not None and msg.reply_to_message.from_user:
-        mention = war.mention_of(msg.reply_to_message.from_user)
-        if args and args[0].startswith("@"):
-            args.pop(0)
-    elif args and args[0].startswith("@"):
-        mention = args.pop(0)
-
-    count = default
-    interval = float(config.WAR_INTERVAL)
-    got_count = False
-    for a in args:
-        low = a.lower()
-        looks_time = low.endswith(("s", "ms", "giây")) or ("." in low or "," in low)
-        if looks_time:
-            val = war.parse_interval(low)
-            if val is not None:
-                interval = val
-                continue
-        if low.isdigit() and not got_count:
-            count = int(low)
-            got_count = True
-    return mention, count, interval
-
-
-async def cmd_war(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        await reply_html(update, "⚠️ /war chỉ dùng trong nhóm.\n"
-                                 "<i>Reply tin 1 người rồi gõ <code>/war 30</code>.</i>")
-        return
-    if not await _war_allowed(update, context):
-        await reply_html(update, "🚫 Chỉ <b>admin nhóm</b> hoặc admin bot mới bật được war.")
-        return
-    mention, count, interval = _target_and_count(update, context, war.DEFAULT_WAR)
-    if not mention:
-        await reply_html(update,
-                         "⚠️ Chưa biết war ai.\n"
-                         "<i>Reply tin của người đó rồi gõ <code>/war 30</code>, "
-                         "hoặc <code>/war @username 30</code>.</i>\n"
-                         "Chỉnh tốc độ: <code>/war @user 30 0.5</code> (0.5s/tin)\n"
-                         f"Dừng bằng <code>/stop</code> · tối đa {config.WAR_MAX} lượt.")
-        return
-    res = war.start(context.bot, chat.id, mention, count, "war",
-                    interval, update.effective_user.id)
-    if not res["ok"]:
-        await reply_html(update, f"⚠️ {esc(res['msg'])}")
-        return
-    await reply_html(update,
-                     f"🔥 <b>WAR BẮT ĐẦU</b>\n"
-                     f"🎯 Mục tiêu: {mention}\n"
-                     f"🔁 Số lượt: <b>{res['total']}</b> · giãn cách {res['interval']:.1f}s\n"
-                     f"🛑 Dừng: <code>/stop</code>",
-                     disable_web_page_preview=True)
-
-
-async def cmd_spam(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        await reply_html(update, "⚠️ /spam chỉ dùng trong nhóm.")
-        return
-    if not await _war_allowed(update, context):
-        await reply_html(update, "🚫 Chỉ <b>admin nhóm</b> hoặc admin bot mới bật được spam.")
-        return
-    mention, count, interval = _target_and_count(update, context, war.DEFAULT_SPAM)
-    if not mention:
-        await reply_html(update, "⚠️ <code>/spam @username 20</code> hoặc reply tin rồi gõ "
-                                 "<code>/spam 20</code>.")
-        return
-    res = war.start(context.bot, chat.id, mention, count, "spam",
-                    interval, update.effective_user.id)
-    if not res["ok"]:
-        await reply_html(update, f"⚠️ {esc(res['msg'])}")
-        return
-    await reply_html(update,
-                     f"📢 <b>SPAM TAG</b>\n🎯 {mention}\n"
-                     f"🔁 <b>{res['total']}</b> lượt · giãn cách {res['interval']:.1f}s\n"
-                     f"🛑 Dừng: <code>/stop</code>",
-                     disable_web_page_preview=True)
-
-
-async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    job = war.info(chat.id)
-    if not job:
-        await reply_html(update, "ℹ️ Không có war/spam nào đang chạy.")
-        return
-    n = await war.stop(chat.id)
-    await reply_html(update,
-                     f"🛑 <b>ĐÃ DỪNG</b> · đã tag <b>{max(n, 0)}</b>/{job.get('total', 0)} lượt.")
 
 
 # ================================================================= BẢO TRÌ
@@ -2954,12 +2645,11 @@ def _uname_from_text(raw: str) -> str:
 
 
 async def _username_to_id(context: ContextTypes.DEFAULT_TYPE, uname: str) -> tuple[int | None, str]:
-    """Tìm ID từ username bằng 4 lớp — lớp nào trúng thì thôi.
+    """Tìm ID từ username bằng 3 lớp — lớp nào trúng thì thôi.
 
     1. Sổ tay bot tự ghi (người từng nhắn / từng ở trong nhóm bot).
     2. Bot API get_chat (kênh & nhóm công khai).
-    3. Tài khoản userbot đã đăng nhập bằng /qc (nếu có).
-    4. Không ra -> trả None, nơi gọi sẽ gợi ý người giống nhất.
+    3. Không ra -> trả None, nơi gọi sẽ gợi ý người giống nhất.
     """
     uname = uname.lstrip("@").strip()
     if not uname:
@@ -2978,19 +2668,6 @@ async def _username_to_id(context: ContextTypes.DEFAULT_TYPE, uname: str) -> tup
     except Exception as e:  # noqa: BLE001
         log.info("get_chat @%s lỗi: %s", uname, str(e)[:80])
 
-    # userbot: chỉ admin bot đăng nhập /qc mới có
-    for aid in admins.all_ids():
-        try:
-            client, _err = await qc.get_client(aid)
-            if not client:
-                continue
-            ent = await asyncio.wait_for(client.get_entity("@" + uname), timeout=8)
-            got = getattr(ent, "id", None)
-            if got:
-                userindex.remember(ent)
-                return int(got), "tài khoản /qc của admin"
-        except Exception:  # noqa: BLE001
-            continue
     return None, ""
 
 
@@ -2998,7 +2675,7 @@ async def cmd_getid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """ /id — User ID + username + tiểu sử + ẢNH ĐẠI DIỆN.
 
     Nguồn, theo thứ tự chắc ăn: reply tin nhắn → ID số / link → @username
-    (tra sổ bot → Telegram API → userbot /qc) → không tham số = chính mình.
+    (tra sổ bot → Telegram API) → không tham số = chính mình.
     """
     msg = update.effective_message
     me = update.effective_user
@@ -3442,26 +3119,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await dich.panel(update, context)
                 return
 
-    # đang chờ SĐT / mã đăng nhập / 2FA / nội dung quảng cáo (/qc)
-    if await qc.on_text(update, context):
-        return
-
     uid = update.effective_user.id if update.effective_user else 0
-
-    # đang chờ TÊN cho banner
-    if PENDING.get(uid) == "banner":
-        if text.lower() in ("huy", "huỷ", "cancel", "thôi"):
-            PENDING.pop(uid, None)
-            await reply_html(update, "Đã bỏ.")
-            return
-        if 1 <= len(text) <= banner.MAX_NAME:
-            PENDING.pop(uid, None)
-            st = banner_state(uid)
-            st["name"] = " ".join(text.split())
-            await send_banner(update, context, st)
-        else:
-            await reply_html(update, "❌ Tên phải từ 1–42 ký tự. Gửi lại hoặc gõ <code>huy</code>.")
-        return
 
     # chờ nhập ID admin từ panel
     if PENDING.get(uid) == "addadmin":
@@ -3496,12 +3154,6 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if in_group(update):
         return
     await reply_html(update, "Gõ <code>/help</code> để xem hết lệnh, hoặc gửi link TikTok để tải.")
-
-
-async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Ảnh gửi vào: chỉ dùng khi đang chờ NỘI DUNG quảng cáo (/qc)."""
-    if await qc.on_photo(update, context):
-        return
 
 
 # ================================================================= FACEBOOK (/fb)
@@ -3803,7 +3455,6 @@ async def post_init(app: Application):
         BotCommand("tts", "Chữ thành giọng nói"),
         BotCommand("voice", "Đổi giọng đọc"),
         BotCommand("capwed", "Chụp ảnh website"),
-        BotCommand("banner", "Tạo banner theo tên"),
         BotCommand("thoitiet", "Thời tiết 3 ngày (ảnh)"),
         BotCommand("dich", "Dịch ~80 ngôn ngữ"),
         BotCommand("short", "Rút gọn link"),
@@ -3829,11 +3480,6 @@ async def post_init(app: Application):
         BotCommand("gif", "Bật / tắt gif (on | off)"),
         BotCommand("captcha", "Xác minh lần đầu (on | off)"),
         BotCommand("react", "Tự thả cảm xúc (on | off)"),
-        BotCommand("war", "War tag trong nhóm"),
-        BotCommand("spam", "Spam tag trong nhóm"),
-        BotCommand("stop", "Dừng war/spam"),
-        BotCommand("qc", "Rải quảng cáo bằng acc riêng"),
-        BotCommand("qcstop", "Dừng rải quảng cáo"),
         BotCommand("baotri", "Bảo trì bot / từng lệnh"),
         BotCommand("status", "Trạng thái hệ thống"),
     ]
@@ -3859,8 +3505,6 @@ async def post_shutdown(app: Application):
         console.detach_telegram()
     except Exception:  # noqa: BLE001
         pass
-    await war.stop_all()
-    await qc.shutdown()
     await health.stop()
     await http.close_session()
 
@@ -3973,7 +3617,6 @@ def build_app(base_url: str | None = None) -> Application:
     reg("tts", cmd_tts)
     reg("voice", cmd_voice)
     reg(["capwed", "capweb", "screenshot"], cmd_capwed)
-    reg(["banner", "taobanner"], cmd_banner)
     reg("cover", cmd_cover)
     reg(["fb", "facebook"], cmd_fb)
     reg(["thoitiet", "weather"], cmd_weather)
@@ -3982,12 +3625,6 @@ def build_app(base_url: str | None = None) -> Application:
     reg(["getid", "id"], cmd_getid)
     reg("sticker", cmd_sticker)
     reg(["js", "getemoji", "emojiuid"], cmd_js)
-    reg("war", cmd_war)
-    reg("spam", cmd_spam)
-    reg("stop", cmd_stop)
-    reg(["qc", "quangcao", "ads"], qc.cmd_qc)
-    reg("qcstop", qc.cmd_qcstop)
-    reg("qcapi", qc.cmd_qcapi)
     reg(["baotri", "maintenance"], cmd_baotri)
 
 
@@ -4001,7 +3638,6 @@ def build_app(base_url: str | None = None) -> Application:
 
     # ---------------- callback
     app.add_handler(CallbackQueryHandler(_traced_cb(cb_captcha), pattern=r"^cp_"))
-    app.add_handler(CallbackQueryHandler(_traced_cb(cb_banner), pattern=r"^bn_"))
     app.add_handler(CallbackQueryHandler(_traced_cb(panel_router), pattern=r"^p_"))
     app.add_handler(CallbackQueryHandler(_traced_cb(admin_router), pattern=r"^a_"))
     app.add_handler(CallbackQueryHandler(_traced_cb(cb_capture), pattern=r"^cw:"))
@@ -4009,14 +3645,12 @@ def build_app(base_url: str | None = None) -> Application:
     app.add_handler(CallbackQueryHandler(_traced_cb(cb_tiktok_button), pattern=r"^tk:"))
     app.add_handler(CallbackQueryHandler(_traced_cb(cb_voice), pattern=r"^vc:"))
     app.add_handler(CallbackQueryHandler(_traced_cb(cb_id_pick), pattern=r"^idp:"))
-    app.add_handler(CallbackQueryHandler(_traced_cb(qc.on_callback), pattern=r"^qc:"))
     app.add_handler(CallbackQueryHandler(_traced_cb(donate.cb_donate), pattern=r"^dn:"))
     app.add_handler(CallbackQueryHandler(_traced_cb(dich.cb_translate), pattern=r"^tr:"))
 
 
     # ---------------- message
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, on_photo))
     app.add_handler(MessageReactionHandler(on_reaction))
 
     # ---------------- tự thả reaction theo nội dung (chạy SAU handler chính)
