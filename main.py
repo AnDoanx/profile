@@ -3609,7 +3609,6 @@ def build_app(base_url: str | None = None) -> Application:
     reg(["fb", "facebook"], cmd_fb)
     reg(["thoitiet", "weather"], cmd_weather)
     reg(["dich", "translate"], cmd_translate)
-    reg("short", cmd_short)
     reg(["getid", "id"], cmd_getid)
     reg("sticker", cmd_sticker)
     reg(["js", "getemoji", "emojiuid"], cmd_js)
